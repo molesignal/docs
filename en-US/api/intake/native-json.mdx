@@ -36,17 +36,36 @@ A JSON object, or an array of JSON objects. Every element must be an object. The
 
 **Writing traces**
 
-Spans written to `traces` are stored as they arrive. They skip [tail sampling](/en-US/configuration#trace-capture-and-tail-sampling) and produce no summary, which is what the trace list reads. For the full trace features, send them through [OTLP](/en-US/api/intake/otlp).
+Each record of a `traces` request is one span. Spans go through [tail sampling](/en-US/configuration#trace-capture-and-tail-sampling) as [OTLP](/en-US/api/intake/otlp) spans do, so the sampling policy may drop a trace. A kept trace is listed on the **Traces** tab of the **Traces** page with its summary, found by the Mole Agent tool `list_traces` and by **Related traces** in **RUM**, and counted by **APM**. The response is sent once the spans are durable.
 
-| Surface | These spans |
+| Field | Notes |
 |---|---|
-| The **Traces** tab of the **Traces** page, and its histogram | Not shown. |
-| The Mole Agent tool `list_traces`, and **Related traces** in **RUM** | Not found. |
-| **APM** | Not counted. |
-| The **Spans** tab and **RED drilldown** of the **Traces** page, and the details of a trace opened by ID | Available. |
-| **Service Graph** | Counted. |
+| `trace_id` | Required. 32 hexadecimal characters. |
+| `span_id` | Required. 16 hexadecimal characters. |
+| `name` | Required. `operation_name` is taken when `name` is absent. |
+| `start_time_unix_nano` | Required. Nanoseconds since the Unix epoch, as a number or a decimal string. |
+| `end_time_unix_nano` or `duration_ns` | One of the two is required, in nanoseconds. The end must not be before the start. |
+| `parent_span_id` | 16 hexadecimal characters. Absent or empty for a root span. |
+| `kind` | `0` to `5`, or a span kind name such as `SERVER`. Defaults to `0`. |
+| `status_code` | `UNSET`, `OK`, `ERROR`, or `0` to `2`. Defaults to `UNSET`. |
+| `status_message`, `trace_state`, `trace_flags` | Optional. |
+| `resource`, `scope`, `attributes`, `events`, `links` | Optional, in the nested form of a stored span. |
+| `service_name` | Taken for `service.name`. |
+| A field in a resource namespace, such as `service.*`, `host.*`, or `k8s.*` | An attribute of the resource of the span. |
+| Any other field | An attribute of the span. |
 
-When an organization has several trace streams, the trace list and Mole Agent read one of them and prefer a stream with summaries, so a stream written only through this endpoint does not hide a stream written through OTLP.
+`_timestamp` and the columns that the trace store derives, such as `sampling_reason` and `duplicate`, are ignored.
+
+A record that is not such a span, and a span that still exceeds the size limit after attribute limits apply, is listed in `errors` by its place in the request, and the other spans are taken. The [realtime pipeline](/en-US/pipelines#where-realtime-pipelines-run) of the stream runs after tail sampling, so a span that fails in it is not reported in the response. When the trace intake queue is full, the request answers `503` and none of its spans are taken; send it again as it is.
+
+```bash
+curl -X POST http://localhost:5080/api/v1/intake/traces/default \
+  -H "authorization: Bearer $MS_TOKEN" \
+  -H 'content-type: application/json' \
+  -d "[{\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"span_id\":\"00f067aa0ba902b7\",\"name\":\"GET /orders\",\"kind\":\"SERVER\",\"start_time_unix_nano\":$(date +%s)000000000,\"duration_ns\":42000000,\"service_name\":\"checkout\",\"http.route\":\"/orders\"}]"
+```
+
+Spans that this endpoint wrote before it sent them through tail sampling have no summary. They are not listed on the **Traces** tab and stay available on the **Spans** tab.
 
 <RequestExample>
 ```bash cURL
@@ -79,8 +98,9 @@ A record that conflicts with the schema is rejected on its own, and the rest of 
 
 | Status | Cause |
 |---|---|
-| `400` | Invalid stream name, invalid JSON, or an array element that is not an object (`event #1 must be a JSON object`). |
+| `400` | Invalid stream name, invalid JSON, or an array element that is not an object (`event #1 must be a JSON object`). For `traces`, such an element is listed in `errors` instead, and `400` means that every span of the request exceeds the size limit. |
 | `401` | Missing or invalid token. |
 | `403` | The token lacks that permission, or the stream is a platform stream. |
-| `413` | The body exceeds 16 MiB, before or after decompression. |
-| `429` | The router rate limit applies, or the intake buffers of the node are full (`intake buffer memory limit exceeded`). The response carries `Retry-After`. |
+| `413` | The body exceeds 16 MiB, before or after decompression. For `traces`, also a request that holds more spans than the trace intake queue. |
+| `429` | The router rate limit applies, or, for `logs` and `metrics`, the intake buffers of the node are full (`intake buffer memory limit exceeded`). The response carries `Retry-After`. |
+| `503` | For `traces`: the trace intake queue is full, the node is shutting down, or the spans could not be made durable. None of the spans are taken; send the request again. |

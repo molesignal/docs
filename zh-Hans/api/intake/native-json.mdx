@@ -36,17 +36,36 @@ POST /api/v1/intake/{type}/{stream}
 
 **写入链路**
 
-写入 `traces` 的 Span 直接保存，不经过[尾部采样](/zh-Hans/configuration#链路捕获与尾部采样)，也不生成链路列表所读的摘要。需要完整的链路功能时，通过 [OTLP](/zh-Hans/api/intake/otlp) 发送。
+`traces` 请求中的每条记录是一个 Span。Span 与 [OTLP](/zh-Hans/api/intake/otlp) 发送的 Span 一样经过[尾部采样](/zh-Hans/configuration#链路捕获与尾部采样)，所以采样策略可能丢弃一条 trace。保留下来的 trace 带着摘要显示在 **链路** 页的 **链路** 标签中，Mole Agent 的 `list_traces` 和 **用户体验** 的 **关联链路** 都能查到，**应用性能** 也会计入。Span 落盘后才返回响应。
 
-| 位置 | 这些 Span |
+| 字段 | 说明 |
 |---|---|
-| **链路** 页的 **链路** 标签及其直方图 | 不显示。 |
-| Mole Agent 的 `list_traces`、**用户体验** 的 **关联链路** | 查不到。 |
-| **应用性能** | 不计入。 |
-| **链路** 页的 **Span** 标签、**RED 下钻**，以及按 trace ID 打开的详情 | 可用。 |
-| **服务图** | 计入。 |
+| `trace_id` | 必填。32 个十六进制字符。 |
+| `span_id` | 必填。16 个十六进制字符。 |
+| `name` | 必填。缺省时取 `operation_name`。 |
+| `start_time_unix_nano` | 必填。自 Unix 纪元起的纳秒数，可以是数字，也可以是十进制字符串。 |
+| `end_time_unix_nano` 或 `duration_ns` | 二者必填其一，单位为纳秒。结束时间不能早于开始时间。 |
+| `parent_span_id` | 16 个十六进制字符。根 Span 不填或填空字符串。 |
+| `kind` | `0` 到 `5`，或 `SERVER` 这类 Span 类型名称。缺省为 `0`。 |
+| `status_code` | `UNSET`、`OK`、`ERROR`，或 `0` 到 `2`。缺省为 `UNSET`。 |
+| `status_message`、`trace_state`、`trace_flags` | 可选。 |
+| `resource`、`scope`、`attributes`、`events`、`links` | 可选，使用已存储 Span 中的嵌套结构。 |
+| `service_name` | 作为 `service.name`。 |
+| 资源命名空间中的字段，例如 `service.*`、`host.*`、`k8s.*` | 作为 Span 所属资源的属性。 |
+| 其他任意字段 | 作为 Span 的属性。 |
 
-组织有多个链路数据流时，链路列表和 Mole Agent 只读其中一个，并优先选择有摘要的数据流，所以只通过这个端点写入的数据流不会遮住通过 OTLP 写入的数据流。
+`_timestamp` 以及链路存储自行推导的列（例如 `sampling_reason`、`duplicate`）会被忽略。
+
+不构成上述 Span 的记录，以及应用属性限制后仍超过大小上限的 Span，按其在请求中的位置列在 `errors` 中，其余 Span 照常接收。数据流的[实时流水线](/zh-Hans/pipelines#实时流水线在哪里运行)在尾部采样之后运行，因此在其中处理失败的 Span 不会出现在响应里。链路接入队列已满时，请求返回 `503`，其中的 Span 一个都不接收；原样重发即可。
+
+```bash
+curl -X POST http://localhost:5080/api/v1/intake/traces/default \
+  -H "authorization: Bearer $MS_TOKEN" \
+  -H 'content-type: application/json' \
+  -d "[{\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"span_id\":\"00f067aa0ba902b7\",\"name\":\"GET /orders\",\"kind\":\"SERVER\",\"start_time_unix_nano\":$(date +%s)000000000,\"duration_ns\":42000000,\"service_name\":\"checkout\",\"http.route\":\"/orders\"}]"
+```
+
+这个端点在改为经过尾部采样之前写入的 Span 没有摘要，不显示在 **链路** 标签中，在 **Span** 标签中仍然可用。
 
 <RequestExample>
 ```bash cURL
@@ -79,8 +98,9 @@ curl -X POST http://localhost:5080/api/v1/intake/logs/app \
 
 | 状态码 | 原因 |
 |---|---|
-| `400` | 数据流名称无效、JSON 无效，或数组元素不是对象（`event #1 must be a JSON object`）。 |
+| `400` | 数据流名称无效、JSON 无效，或数组元素不是对象（`event #1 must be a JSON object`）。对 `traces`，这样的元素改为列在 `errors` 中；`400` 表示请求中的每个 Span 都超过大小上限。 |
 | `401` | Token 缺失或无效。 |
 | `403` | Token 缺少这项权限，或数据流是平台数据流。 |
-| `413` | 请求体超过 16 MiB（解压前或解压后）。 |
-| `429` | 触发了 router 的速率限制，或节点的 intake 缓冲已满（`intake buffer memory limit exceeded`）。响应带有 `Retry-After`。 |
+| `413` | 请求体超过 16 MiB（解压前或解压后）。对 `traces`，请求中的 Span 数超过链路接入队列的容量时也返回 `413`。 |
+| `429` | 触发了 router 的速率限制，或者对 `logs` 和 `metrics` 而言，节点的 intake 缓冲已满（`intake buffer memory limit exceeded`）。响应带有 `Retry-After`。 |
+| `503` | 仅 `traces`：链路接入队列已满、节点正在关闭，或 Span 未能落盘。请求中的 Span 一个都不接收，重发即可。 |
