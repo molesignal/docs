@@ -209,35 +209,69 @@ export function headingIds(body) {
   return [...text.matchAll(/^#{2,4} (.+)$/gm)].map((match) => slug(match[1]));
 }
 
+const ANCHORED_LINK = /(\]\(|href=["'])(\/[^)\s"'#]*)?#([^)\s"']+)/g;
+
+/** The page a link points at within `dir`, `page` itself for a bare `#anchor`, or null elsewhere. */
+function linkedPage(path, page, dir) {
+  if (!path) return page;
+  const own = `/${dir}/`;
+  if (path === `/${dir}`) return 'index';
+  if (!path.startsWith(own)) return null;
+  return path.slice(own.length).replace(/\/$/, '');
+}
+
+/** The anchors of the links in `text` into `dir`, in order, grouped by the page they point at. */
+function anchorsByPage(text, page, dir) {
+  const groups = new Map();
+  for (const [, , path, anchor] of text.matchAll(ANCHORED_LINK)) {
+    const target = linkedPage(path, page, dir);
+    if (target === null) continue;
+    if (!groups.has(target)) groups.set(target, []);
+    groups.get(target).push(decodeURIComponent(anchor));
+  }
+  return groups;
+}
+
 /**
  * Rewrites the `#anchors` of links in a translated page. `idsOf(page)` gives a page's heading ids
  * in the source language and in the target, in the same order. An anchor that is already a
- * target id stays; one that is neither is reported.
+ * target id stays. One in the source language takes the target id at its heading's place.
+ *
+ * Any other anchor was translated for headings since retranslated. `source`, the page in the
+ * source language (`{ text, dir }`), supplies its source anchor: the link at the same place among
+ * the links to the same page. One that cannot be resolved that way is reported.
  */
-export function retargetAnchors(text, page, dir, idsOf) {
+export function retargetAnchors(text, page, dir, idsOf, source = null) {
   const unresolved = [];
-  const own = `/${dir}/`;
+  const counterparts = source ? anchorsByPage(source.text, page, source.dir) : new Map();
+  const seen = new Map();
 
-  const replaced = text.replace(/(\]\(|href=["'])(\/[^)\s"'#]*)?#([^)\s"']+)/g, (whole, lead, path, anchor) => {
-    let target = page;
-    if (path) {
-      if (!path.startsWith(own) && path !== `/${dir}`) return whole;
-      target = path === `/${dir}` ? 'index' : path.slice(own.length).replace(/\/$/, '');
-    }
+  const replaced = text.replace(ANCHORED_LINK, (whole, lead, path, anchor) => {
+    const target = linkedPage(path, page, dir);
+    if (target === null) return whole;
+    const position = seen.get(target) ?? 0;
+    seen.set(target, position + 1);
+
     const ids = idsOf(target) ?? idsOf(`${target}/index`);
     if (!ids) return whole;
+    const rewrite = (id) => `${lead}${path ?? ''}#${id}`;
 
     const id = decodeURIComponent(anchor);
     if (ids.target.includes(id)) return whole;
     // An id written before `slug` folded runs of `-`, as `dringlichkeits--und`.
     const folded = id.replace(/-{2,}/g, '-');
-    if (ids.target.includes(folded)) return `${lead}${path ?? ''}#${folded}`;
-    const index = ids.source.indexOf(id);
-    if (index === -1 || ids.source.length !== ids.target.length) {
-      unresolved.push(`${path ?? ''}#${id}`);
-      return whole;
+    if (ids.target.includes(folded)) return rewrite(folded);
+
+    if (ids.source.length === ids.target.length) {
+      const index = ids.source.indexOf(id);
+      if (index !== -1) return rewrite(ids.target[index]);
+      const counterpart = counterparts.get(target)?.[position];
+      const sourceIndex = counterpart === undefined ? -1 : ids.source.indexOf(counterpart);
+      if (sourceIndex !== -1) return rewrite(ids.target[sourceIndex]);
     }
-    return `${lead}${path ?? ''}#${ids.target[index]}`;
+
+    unresolved.push(`${path ?? ''}#${id}`);
+    return whole;
   });
 
   return { text: replaced, unresolved };

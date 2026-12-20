@@ -209,7 +209,8 @@ function fixAnchors(language) {
   const unresolved = [];
   for (const page of listPages(join(ROOT, language.dir))) {
     const text = readPage(language.dir, page);
-    const fixed = retargetAnchors(text, page, language.dir, idsOf);
+    const source = hasPage(language.from, page) ? { text: readPage(language.from, page), dir: language.from } : null;
+    const fixed = retargetAnchors(text, page, language.dir, idsOf, source);
     if (fixed.text !== text) writeFile(pagePath(language.dir, page), fixed.text);
     unresolved.push(...fixed.unresolved.map((anchor) => `${language.dir}/${page} → ${anchor}`));
   }
