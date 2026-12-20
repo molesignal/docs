@@ -1,6 +1,6 @@
 ---
-title: "Ingress de Kubernetes"
-description: "Configura los puntos de entrada interno y público con dos controladores ingress-nginx: el Ingress interno reenvía todas las rutas y el público solo enumera los callbacks externos y las páginas públicas."
+title: "Kubernetes Ingress"
+description: "Construye los puntos de entrada interno y público con dos controladores ingress-nginx: el Ingress interno reenvía todas las rutas y el Ingress público lista solo las devoluciones de llamada externas y las páginas públicas."
 "en_link": "/en-US/public-access/ingress"
 "zh-Hans_link": "/zh-Hans/public-access/ingress"
 "zh-Hant_link": "/zh-Hant/public-access/ingress"
@@ -11,11 +11,11 @@ description: "Configura los puntos de entrada interno y público con dos control
 "pt-BR_link": "/pt-BR/public-access/ingress"
 ---
 
-La siguiente configuración sigue el enfoque recomendado en [Acceso público](/es/public-access): dos controladores ingress-nginx se ejecutan en el clúster, uno detrás de un balanceador de carga interno y otro detrás de un balanceador de carga público. El mismo nombre, `molesignal.example.com`, apunta a uno u otro según se resuelva en el DNS interno o en el público. El Service de MoleSignal es `molesignal`, usa el puerto `5080` y está en el espacio de nombres `molesignal`. Si el despliegue separa los roles, usa el Service del enrutador.
+La configuración siguiente sigue la forma recomendada en [Acceso público](/es/public-access): dos controladores ingress-nginx se ejecutan en el clúster, uno detrás de un balanceador de carga interno y otro detrás de un balanceador de carga público, y un único nombre, `molesignal.example.com`, se resuelve hacia cada uno de ellos en el DNS interno y en el público. El Service de MoleSignal es `molesignal` en el puerto `5080` del namespace `molesignal`; en un despliegue con roles separados, usa el Service del router.
 
 ## Dos controladores
 
-Los dos controladores necesitan recursos IngressClass distintos y valores de `controllerValue` distintos. De lo contrario, cada uno procesa los recursos Ingress del otro. El Service del controlador interno incluye la anotación del proveedor de nube para el balanceador de carga interno:
+Los dos controladores necesitan IngressClasses distintas y `controllerValue` distintos; de lo contrario, cada uno toma los Ingress del otro. El Service del controlador interno lleva la anotación de balanceador de carga interno del proveedor de nube:
 
 ```yaml
 # ingress-internal-values.yaml
@@ -31,7 +31,7 @@ controller:
       service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type: intranet
 ```
 
-El controlador público conserva la dirección IP de origen del cliente y registra las rutas, pero nunca las cadenas de consulta. Las rutas de señales de actividad, calendarios, enlaces de acción y devoluciones de llamada de Huawei Cloud contienen un token, así que el controlador solo registra su prefijo:
+El controlador público conserva la dirección de origen del cliente y registra rutas, nunca cadenas de consulta; las rutas de heartbeat, calendario, enlaces de acción y callbacks de Huawei Cloud contienen un token, por lo que solo se registra su prefijo:
 
 ```yaml
 # ingress-public-values.yaml
@@ -54,7 +54,7 @@ controller:
     log-format-upstream: '$remote_addr [$time_local] "$request_method $molesignal_log_uri $server_protocol" $status $body_bytes_sent "$http_user_agent" $request_time'
 ```
 
-Instala cada controlador:
+Instala cada uno:
 
 ```bash
 helm upgrade --install ingress-internal ingress-nginx --repo https://kubernetes.github.io/ingress-nginx --namespace ingress-internal --create-namespace -f ingress-internal-values.yaml
@@ -66,7 +66,7 @@ helm upgrade --install ingress-public ingress-nginx --repo https://kubernetes.gi
 
 ## Ingress interno
 
-El Ingress interno reenvía todas las rutas. Las consultas en tiempo real transmiten las respuestas de forma continua, así que desactiva el almacenamiento en búfer y configura tiempos de espera largos:
+El Ingress interno reenvía todas las rutas. Las consultas en vivo son respuestas en streaming, por lo que el almacenamiento en búfer está desactivado y los tiempos de espera son largos:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -99,7 +99,7 @@ spec:
 
 ## Ingress público
 
-El Ingress público enumera solo las rutas que se deben abrir. El backend predeterminado del controlador responde con un 404 para las rutas que no aparecen en la lista. Conserva solo las rutas en uso:
+El Ingress público lista solo las rutas que se abren; el backend predeterminado del controlador responde 404 para cualquier ruta que no esté en la lista. Conserva solo las rutas en uso:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -155,9 +155,9 @@ spec:
           - { path: /favicon-dark.svg, pathType: Exact, backend: { service: { name: molesignal, port: { number: 5080 } } } }
 ```
 
-`Prefix` busca coincidencias por segmento de ruta: `/s` coincide con `/s/<share token>`, pero no con `/shared`, y `/api/v1/public/share` coincide con `/api/v1/public/share/query`.
+`Prefix` coincide por elemento de ruta: `/s` coincide con `/s/<share token>`, pero no con `/shared`, y `/api/v1/public/share` coincide con `/api/v1/public/share/query`.
 
-Un Ingress no puede filtrar por método, así que MoleSignal se encarga: cada ruta anterior solo admite los métodos que usa y devuelve `405` o `404` para los demás. Las anotaciones se aplican a todo el objeto Ingress. Para definir un límite de tamaño del cuerpo de la solicitud o direcciones de origen específicos para algunas rutas, muévelas a otro Ingress. Por ejemplo, permite que solo los rangos de la etiqueta de servicio `AzureBotService` de Azure accedan a la ruta de devolución de llamada de Teams:
+Un Ingress no puede filtrar por método, así que lo hace MoleSignal: cada ruta anterior acepta solo los métodos que usa y responde `405` o `404` a los demás. Las anotaciones se aplican a un objeto Ingress completo: para dar a algunas rutas su propio límite de cuerpo o sus propias direcciones de origen, muévelas a otro Ingress, por ejemplo para que solo los rangos de la etiqueta de servicio de Azure `AzureBotService` lleguen al callback de Teams:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -179,11 +179,11 @@ spec:
           - { path: /api/v1/public/im/teams, pathType: Prefix, backend: { service: { name: molesignal, port: { number: 5080 } } } }
 ```
 
-Si mueves una ruta, elimínala de `molesignal-public`. Cada ruta debe aparecer en un solo Ingress.
+Elimina de `molesignal-public` la ruta movida; una ruta pertenece a un solo Ingress.
 
-## Dominios personalizados de las páginas de estado
+## Dominios personalizados de páginas de estado
 
-Cuando una página de estado use `status.example.org`, agrega una regla en el controlador público que abra solo las rutas raíz, los endpoints y los archivos web de esa página:
+Cuando una página de estado usa `status.example.org`, añade una regla para ella en el controlador público que abra solo las rutas raíz, los endpoints y los archivos web de la página de estado:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -216,13 +216,13 @@ spec:
 
 ## Verificación
 
-Confirma que cada controlador haya procesado sus propios recursos Ingress y que estos tengan las direcciones de los balanceadores de carga correspondientes:
+Confirma que cada controlador tomó sus propios Ingress y que estos tienen las direcciones de sus balanceadores de carga:
 
 ```bash
 kubectl -n molesignal get ingress
 ```
 
-Desde internet, el endpoint de inicio de sesión devuelve `404` y el de recepción de alertas devuelve `401` si la solicitud no incluye un token:
+Desde internet, el endpoint de inicio de sesión responde `404` y la recepción de alertas sin token responde `401`:
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' https://molesignal.example.com/api/v1/auth/signin
@@ -232,4 +232,4 @@ curl -s -o /dev/null -w '%{http_code}\n' https://molesignal.example.com/api/v1/a
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://molesignal.example.com/api/v1/intake/alerts
 ```
 
-Por último, en la organización `_sys`, agrega la red de los pods del controlador público a la lista de proxies de confianza en **Configuración → Identificación de la IP del cliente**. Consulta [Identificación de la IP del cliente](/es/settings/platform#identificación-de-la-ip-del-cliente).
+Por último, en la organización `_sys`, indica la red de los pods del controlador público como proxies de confianza en **Configuración → Identificación de la IP del cliente**; consulta [Identificación de la IP del cliente](/es/settings/platform#identificación-de-la-ip-del-cliente).

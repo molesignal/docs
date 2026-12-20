@@ -1,6 +1,6 @@
 ---
 title: "Ingress Kubernetes"
-description: "Configurez les points d’entrée interne et public avec deux contrôleurs ingress-nginx : la ressource Ingress interne achemine les requêtes quel que soit leur chemin, tandis que la ressource Ingress publique ne répertorie que les chemins des rappels externes et des pages publiques."
+description: "Construisez les points d'entrée interne et public avec deux contrôleurs ingress-nginx : l'Ingress interne transmet tous les chemins, l'Ingress public ne liste que les rappels externes et les pages publiques."
 "en_link": "/en-US/public-access/ingress"
 "zh-Hans_link": "/zh-Hans/public-access/ingress"
 "zh-Hant_link": "/zh-Hant/public-access/ingress"
@@ -11,11 +11,11 @@ description: "Configurez les points d’entrée interne et public avec deux cont
 "pt-BR_link": "/pt-BR/public-access/ingress"
 ---
 
-La configuration ci-dessous suit la méthode recommandée dans [Accès public](/fr/public-access) : deux contrôleurs ingress-nginx s’exécutent dans le cluster, l’un derrière un équilibreur de charge interne et l’autre derrière un équilibreur de charge public. Le même nom, `molesignal.example.com`, pointe vers le contrôleur correspondant dans le DNS interne et dans le DNS public. Le Service de MoleSignal est `molesignal`, sur le port `5080`, dans l’espace de noms `molesignal` ; dans un déploiement où les rôles sont séparés, utilisez plutôt le Service du routeur.
+La configuration ci-dessous suit la méthode recommandée dans [Public access](/fr/public-access) : deux contrôleurs ingress-nginx s'exécutent dans le cluster, l'un derrière un équilibreur de charge interne et l'autre derrière un équilibreur de charge public, et un même nom, `molesignal.example.com`, pointe vers chacun d'eux dans le DNS interne et dans le DNS public. Le Service de MoleSignal est `molesignal` sur le port `5080` dans le namespace `molesignal` ; dans un déploiement à rôles séparés, utilisez à la place le Service du routeur.
 
 ## Deux contrôleurs
 
-Attribuez aux deux contrôleurs des IngressClasses et des valeurs de `controllerValue` différentes. Sinon, chaque contrôleur prend en charge les Ingress de l’autre. Le Service du contrôleur interne porte l’annotation du fournisseur cloud qui désigne un équilibreur de charge interne :
+Les deux contrôleurs requièrent des IngressClass et des `controllerValue` différents, sinon chacun prend en charge les Ingress de l'autre. Le Service du contrôleur interne porte l'annotation d'équilibreur de charge interne du fournisseur cloud :
 
 ```yaml
 # ingress-internal-values.yaml
@@ -31,7 +31,7 @@ controller:
       service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type: intranet
 ```
 
-Le contrôleur public conserve l’adresse IP source du client et journalise les chemins, jamais les chaînes de requête. Les chemins des signaux de présence, des calendriers, des liens d’action et des rappels Huawei Cloud contiennent un jeton : le contrôleur ne journalise donc que leur préfixe :
+Le contrôleur public conserve l'adresse source du client et journalise les chemins, jamais les chaînes de requête ; les chemins des heartbeats, des calendriers, des liens d'action et des callbacks Huawei Cloud contiennent un jeton, donc seul leur préfixe est journalisé :
 
 ```yaml
 # ingress-public-values.yaml
@@ -54,7 +54,7 @@ controller:
     log-format-upstream: '$remote_addr [$time_local] "$request_method $molesignal_log_uri $server_protocol" $status $body_bytes_sent "$http_user_agent" $request_time'
 ```
 
-Installez les deux contrôleurs :
+Installez chacun d'eux :
 
 ```bash
 helm upgrade --install ingress-internal ingress-nginx --repo https://kubernetes.github.io/ingress-nginx --namespace ingress-internal --create-namespace -f ingress-internal-values.yaml
@@ -66,7 +66,7 @@ helm upgrade --install ingress-public ingress-nginx --repo https://kubernetes.gi
 
 ## Ingress interne
 
-L’Ingress interne achemine tous les chemins. Les requêtes en direct renvoient les réponses en flux continu : désactivez la mise en mémoire tampon et définissez des délais d’expiration longs :
+L'Ingress interne transfère tous les chemins. Les requêtes en direct sont des réponses en streaming : la mise en tampon est donc désactivée et les délais d'attente sont longs :
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -99,7 +99,7 @@ spec:
 
 ## Ingress public
 
-L’Ingress public ne répertorie que les chemins à exposer. Le backend par défaut du contrôleur renvoie un code 404 pour tous les autres. Ne conservez que les chemins utilisés :
+L'Ingress public ne liste que les chemins à ouvrir ; le backend par défaut du contrôleur répond 404 pour tout chemin non listé. Conservez uniquement les chemins utilisés :
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -155,9 +155,9 @@ spec:
           - { path: /favicon-dark.svg, pathType: Exact, backend: { service: { name: molesignal, port: { number: 5080 } } } }
 ```
 
-`Prefix` établit la correspondance par segment de chemin : `/s` correspond à `/s/<share token>`, mais pas à `/shared`, et `/api/v1/public/share` correspond à `/api/v1/public/share/query`.
+`Prefix` fait la correspondance par élément de chemin : `/s` correspond à `/s/<share token>` mais pas à `/shared`, et `/api/v1/public/share` correspond à `/api/v1/public/share/query`.
 
-Un Ingress ne peut pas filtrer les requêtes par méthode HTTP. MoleSignal s’en charge : pour chaque chemin ci-dessus, il n’accepte que les méthodes utilisées et renvoie `405` ou `404` pour les autres. Les annotations s’appliquent à l’ensemble d’un objet Ingress : pour définir une limite de taille du corps des requêtes ou des adresses sources propres à certains chemins, déplacez ces chemins vers un autre Ingress, par exemple pour que seules les plages d’adresses du tag de service Azure `AzureBotService` puissent accéder au point de terminaison de rappel de Teams :
+Un Ingress ne peut pas filtrer par méthode, donc MoleSignal le fait : chaque chemin ci-dessus n'accepte que les méthodes qu'il utilise et répond `405` ou `404` aux autres. Les annotations s'appliquent à l'objet Ingress entier : pour donner à certains chemins leur propre limite de corps ou leurs propres adresses sources, déplacez-les vers un autre Ingress, par exemple pour que seules les plages du service tag Azure `AzureBotService` puissent atteindre le callback Teams :
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -179,11 +179,11 @@ spec:
           - { path: /api/v1/public/im/teams, pathType: Prefix, backend: { service: { name: molesignal, port: { number: 5080 } } } }
 ```
 
-Après avoir déplacé un chemin, supprimez-le de `molesignal-public` ; chaque chemin ne doit figurer que dans un seul Ingress.
+Retirez de `molesignal-public` un chemin déplacé ; un chemin n'appartient qu'à un seul Ingress.
 
 ## Domaines personnalisés des pages de statut
 
-Lorsqu’une page de statut utilise `status.example.org`, ajoutez sur le contrôleur public une règle qui n’expose que les chemins racine, les points de terminaison et les fichiers web de cette page :
+Lorsqu'une page de statut utilise `status.example.org`, ajoutez une règle pour ce domaine sur le contrôleur public, qui n'ouvre que les chemins racine, les endpoints et les fichiers web de la page de statut :
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -216,13 +216,13 @@ spec:
 
 ## Vérification
 
-Vérifiez que chaque contrôleur a pris en charge ses propres Ingress et que ces derniers portent les adresses des équilibreurs de charge correspondants :
+Vérifiez que chaque contrôleur a pris en charge ses propres Ingress et qu'ils portent les adresses de leurs équilibreurs de charge :
 
 ```bash
 kubectl -n molesignal get ingress
 ```
 
-Depuis Internet, le point de terminaison de connexion renvoie `404`, et celui de réception des alertes renvoie `401` en l’absence de jeton :
+Depuis Internet, l'endpoint de connexion répond `404`, et la réception d'alertes sans jeton répond `401` :
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' https://molesignal.example.com/api/v1/auth/signin
@@ -232,4 +232,4 @@ curl -s -o /dev/null -w '%{http_code}\n' https://molesignal.example.com/api/v1/a
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://molesignal.example.com/api/v1/intake/alerts
 ```
 
-Enfin, dans l’organisation `_sys`, ajoutez le réseau des pods du contrôleur public à la liste des proxys de confiance dans **Paramètres → Détection de l’adresse IP du client**. Consultez [Détection de l’adresse IP du client](/fr/settings/platform#détection-de-l’adresse-ip-du-client).
+Enfin, dans l'organisation `_sys`, indiquez le réseau des pods du contrôleur public comme proxys de confiance sous **Paramètres → Détection de l’adresse IP du client**, voir [Client IP recognition](/fr/settings/platform#détection-de-l’adresse-ip-du-client).
