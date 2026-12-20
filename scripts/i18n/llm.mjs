@@ -1,13 +1,55 @@
-// A chat-completions client for OpenAI and OpenAI-compatible services, with nothing to install.
+// The model client of the translation: the Claude API through the official SDK, or a
+// chat-completions client for OpenAI and OpenAI-compatible services.
 //
-// OPENAI_API_KEY is required; OPENAI_BASE_URL points it at another compatible service.
+// TRANSLATE_PROVIDER picks it: `anthropic` reads ANTHROPIC_API_KEY (or a profile from
+// `ant auth login`); `openai`, the default, needs OPENAI_API_KEY, and OPENAI_BASE_URL points it at
+// another compatible service. TRANSLATE_MODEL names the model.
 
-const DEFAULT_MODEL = 'gpt-4o';
+const DEFAULT_MODELS = { anthropic: 'claude-opus-5-5', openai: 'gpt-4o' };
 const ATTEMPTS = 4;
 const TIMEOUT_MS = 10 * 60 * 1000;
+// A whole page comes back in one answer; streaming keeps a long one clear of HTTP timeouts.
+const CLAUDE_MAX_TOKENS = 64000;
 
 // An unset GitHub Actions variable arrives as an empty string, which means the default here.
-export function connect(model = process.env.TRANSLATE_MODEL || DEFAULT_MODEL) {
+export async function connect(model) {
+  const provider = process.env.TRANSLATE_PROVIDER || 'openai';
+  if (!(provider in DEFAULT_MODELS)) throw new Error(`Unknown TRANSLATE_PROVIDER "${provider}": use anthropic or openai.`);
+  model ||= process.env.TRANSLATE_MODEL || DEFAULT_MODELS[provider];
+  return provider === 'anthropic' ? connectClaude(model) : connectOpenAi(model);
+}
+
+async function connectClaude(model) {
+  const { default: Anthropic } = await import('@anthropic-ai/sdk');
+  // The SDK retries connection errors, 408, 409, 429 and 5xx itself.
+  const client = new Anthropic({ maxRetries: ATTEMPTS, timeout: TIMEOUT_MS });
+
+  return {
+    model,
+    /** Sends one request and returns the text of the answer. JSON comes from the prompt. */
+    async complete(system, user) {
+      const message = await client.beta.messages
+        .stream({
+          model,
+          max_tokens: CLAUDE_MAX_TOKENS,
+          // Translation is a well-specified task: low effort keeps cost and time down.
+          output_config: { effort: 'low' },
+          // A page the model declines is re-run on another model inside the same call.
+          betas: ['server-side-fallback-2026-07-01'],
+          fallbacks: 'default',
+          system,
+          messages: [{ role: 'user', content: user }],
+        })
+        .finalMessage();
+
+      if (message.stop_reason === 'refusal') throw new Error('the model declined this request');
+      if (message.stop_reason === 'max_tokens') throw new Error('the answer was cut off');
+      return message.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    },
+  };
+}
+
+function connectOpenAi(model) {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new Error('Set OPENAI_API_KEY first.');
   const base = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');

@@ -6,7 +6,8 @@
 // failed. A target page whose source is gone is deleted.
 //
 // Usage (from the repository root):
-//   export OPENAI_API_KEY=...
+//   npm install --no-package-lock                     # once: the Claude API SDK
+//   export TRANSLATE_PROVIDER=anthropic ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY for openai
 //   node scripts/i18n/translate.mjs                    # every language, what is missing or stale
 //   node scripts/i18n/translate.mjs --lang=ja,de       # some languages
 //   node scripts/i18n/translate.mjs --page=quickstart  # one page
@@ -298,7 +299,7 @@ async function main() {
 
   let failed = 0;
   if (!flag('links-only') && works.some((work) => work.pending.length > 0 || labelJobs(null, work, docs).length > 0)) {
-    const llm = connect(arg('model'));
+    const llm = await connect(arg('model'));
     const total = works.reduce((sum, work) => sum + work.pending.length, 0);
     console.log(`translate: ${llm.model}, ${total} page(s) in ${works.length} language(s), ${concurrency} requests at a time`);
 
