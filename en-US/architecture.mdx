@@ -57,25 +57,25 @@ A flush uploads the files first and records them in the catalog afterwards, then
 
 ## Durability and takeover
 
-A write is acknowledged only after the WAL object that holds it is in object storage. Writes that arrive while an object of the same dataset is being written go into the next object together, up to `[wal].max_group_size`.
+A write is acknowledged only after the WAL object that holds it is in object storage. A node writes up to `[wal].concurrent_objects` WAL objects at once, and every dataset it takes in shares them: writes that arrive while an object is being written go into the next object together, up to `[wal].max_group_size`. An object is deleted once every dataset in it has been flushed.
 
 Each process registers a WAL writer in PostgreSQL. The writer has an epoch that is unique across the cluster and a lease of `[wal].lease_secs`, which the process renews. A process stops acknowledging writes before its lease can lapse.
 
 | Event | What happens |
 |---|---|
-| A node crashes or loses its disk | Once its lease lapses, another intake node fences the writer, publishes every WAL record past the last committed flush, and deletes the objects. |
+| A node crashes or loses its disk | Once its lease lapses, another intake node fences the writer, reads its WAL objects once, publishes each dataset's records past its last committed flush, and deletes the objects. |
 | A node pauses and comes back | The catalog refuses the flushes of the fenced writer, and its buffered rows are dropped. The node takes a new epoch and keeps accepting writes; the node that took over publishes the earlier records. |
 | A node drains on `SIGTERM` | It stops acknowledging, flushes its buffers, deletes the WAL objects of the flushed data, and releases its writer, so another node takes over whatever is left at once. |
 | A takeover fails half-way | The next round resumes from the last committed flush. A flush carries a deterministic id, so a record is never published twice. |
 
-Intake nodes share the takeover work by hashing datasets across the live intake nodes and check for lapsed writers every `[wal].takeover_interval_secs`. Records acknowledged by a lost node can be queried again once the takeover has published them.
+Intake nodes share the takeover work by hashing lapsed writers across the live intake nodes and check for lapsed writers every `[wal].takeover_interval_secs`. Records acknowledged by a lost node can be queried again once the takeover has published them.
 
 ## What lives where
 
 | Location | Content |
 |---|---|
 | PostgreSQL | Metadata and the file catalog. |
-| Object storage | `artifacts/v1/...` data and index files, `manifests/v1/...` sealed partition manifests, `wal/v1/...` WAL objects of records not yet flushed, `search_jobs/v1/...` results of search jobs, and other blobs such as profiles and session replays. Objects are grouped by organization, signal type, dataset, and time partition. |
+| Object storage | `artifacts/v1/...` data and index files, `manifests/v1/...` sealed partition manifests, `wal/v1/...` WAL objects of records not yet flushed (grouped by writer, not by organization), `search_jobs/v1/...` results of search jobs, and other blobs such as profiles and session replays. Objects are grouped by organization, signal type, dataset, and time partition. |
 | Local disk of a node | Optional caches under `./data/cache`, which can be rebuilt. |
 
 Streams and organizations are logical: a stream is a dataset in object storage and a row of metadata in PostgreSQL, and an organization is a prefix and a scope that the query planner enforces.
