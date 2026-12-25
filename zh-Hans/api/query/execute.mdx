@@ -42,6 +42,7 @@ GET  /api/v1/query
 | `stream`、`streamType` | SQL 必填 | 主表及其类型，需要同时给出。 |
 | `limit` | 否 | 行数上限。 |
 | `step` | 否 | PromQL range 查询的步长，单位微秒。 |
+| `stats` | 否 | 为 `true` 时返回里带 `stats`，与 `POST` 的 `?stats=true` 相同。 |
 
 **请求头与查询字符串**
 
@@ -51,6 +52,7 @@ GET  /api/v1/query
 | `Prefer: respond-sync` | 在请求内运行，即使时间范围很长。 |
 | `Accept: application/x-ndjson` | 逐行流式返回 JSON 对象，最后附带一条 `{"__meta__": ...}` 记录。 |
 | `?clusters=local,remote` | 在联邦搜索中包含远程集群。 |
+| `?stats=true` | JSON 返回里带 `stats`，说明这条查询读了什么，见[查询统计](#查询统计)。 |
 
 <RequestExample>
 ```bash cURL
@@ -111,6 +113,36 @@ PromQL 的结果每个值一行。range 查询返回 `_timestamp`（微秒）、
 ```
 
 阈值与任务端点参见[查询](/zh-Hans/query#时间范围与异步任务)。
+
+**查询统计**
+
+带 `?stats=true` 时，JSON 返回里多一个 `stats` 对象，说明这条查询在应答它的节点上读了什么。从结果缓存返回的结果什么也没读，各项都是 0。NDJSON 和 Arrow 返回不带它。
+
+```json
+"stats": {
+  "files": { "candidates": 48, "candidateBytes": 812345678, "afterFilters": 12, "afterIndex": 4, "toRead": 4, "toReadBytes": 70123456 },
+  "paths": { "counted": 0, "pageScan": 0, "located": 0, "paging": 0, "seriesIndex": 0, "samplePages": 0, "overlapping": 0 },
+  "objectReads": 37,
+  "objectReadBytes": 9123456,
+  "parquet": { "bytesScanned": 9001234, "fileRangesPruned": 0, "fileRangesMatched": 4, "rowGroupsPruned": 3, "rowGroupsMatched": 9, "pagesPruned": 120, "pagesMatched": 30, "pageRowsPruned": 960000, "pushdownRowsPruned": 70000, "pushdownRowsMatched": 1200, "metadataLoadMs": 1.8 }
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `files.candidates`、`candidateBytes` | 目录里列出的、时间范围内的文件数及其大小。 |
+| `files.afterFilters` | 按分片、文件级过滤器和列统计排除之后剩下的文件。 |
+| `files.afterIndex` | 按全文索引排除之后剩下的文件。查询没有用到索引时不出现。 |
+| `files.toRead`、`toReadBytes` | 不读数据就能算出的计数取走之后，剩下要用 Parquet 扫描读的文件及其大小。 |
+| `paths.counted` | 计数直接用目录行数、分钟计数或索引得出、没有读数据的文件。 |
+| `paths.pageScan` | 计数在编码页上读的文件。 |
+| `paths.located` | 按时间倒序取一页时，在编码页上定位到首批行的文件。 |
+| `paths.paging` | 交给按时间倒序分页读的文件；页取满就停，不一定都读到。 |
+| `paths.seriesIndex`、`samplePages`、`overlapping` | PromQL：通过序列索引读的样本文件、只读指标所在页的样本文件，以及互相重叠、逐个折叠的文件。 |
+| `objectReads`、`objectReadBytes` | 对对象存储的请求数和返回的字节数，包括命中节点范围缓存的请求。 |
+| `parquet` | Parquet 扫描跳过了什么、读了什么：按统计、Bloom 过滤器和页索引排除的文件区间、行组和页，下推过滤丢掉和留下的行，以及加载 footer 的时间（各分区相加）。 |
+
+PromQL 按选择器读的每个流各算一次文件，两个选择器的查询把两边的文件都算进去。
 
 **错误**
 

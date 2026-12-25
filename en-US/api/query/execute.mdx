@@ -45,6 +45,7 @@ server may refuse a request line longer than 8 KB.
 | `stream`, `streamType` | For SQL | The primary table and its type, given together. |
 | `limit` | No | Row cap. |
 | `step` | No | PromQL range step in microseconds. |
+| `stats` | No | `true` adds `stats` to the answer, as `?stats=true` does for a `POST`. |
 
 **Headers and query string**
 
@@ -54,6 +55,7 @@ server may refuse a request line longer than 8 KB.
 | `Prefer: respond-sync` | Runs in the request even for a long range. |
 | `Accept: application/x-ndjson` | Streams one JSON object per row, then a `{"__meta__": ...}` record. |
 | `?clusters=local,remote` | Includes remote clusters in a federated search. |
+| `?stats=true` | Adds `stats` to the JSON answer: what the query read. See [Query statistics](#query-statistics). |
 
 <RequestExample>
 ```bash cURL
@@ -114,6 +116,36 @@ A query whose estimated size reaches `[querier].auto_async_threshold_rows` answe
 ```
 
 See [Query](/en-US/query#time-ranges-and-asynchronous-jobs) for the thresholds and the job endpoints.
+
+**Query statistics**
+
+With `?stats=true` the JSON answer has a `stats` object that says what this query read on the node that answered it. A result served from the result cache read nothing, and its counts are zero. The NDJSON and Arrow answers do not carry it.
+
+```json
+"stats": {
+  "files": { "candidates": 48, "candidateBytes": 812345678, "afterFilters": 12, "afterIndex": 4, "toRead": 4, "toReadBytes": 70123456 },
+  "paths": { "counted": 0, "pageScan": 0, "located": 0, "paging": 0, "seriesIndex": 0, "samplePages": 0, "overlapping": 0 },
+  "objectReads": 37,
+  "objectReadBytes": 9123456,
+  "parquet": { "bytesScanned": 9001234, "fileRangesPruned": 0, "fileRangesMatched": 4, "rowGroupsPruned": 3, "rowGroupsMatched": 9, "pagesPruned": 120, "pagesMatched": 30, "pageRowsPruned": 960000, "pushdownRowsPruned": 70000, "pushdownRowsMatched": 1200, "metadataLoadMs": 1.8 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `files.candidates`, `candidateBytes` | Files of the time range the catalog lists, and their size. |
+| `files.afterFilters` | Left once shards, file filters and column statistics have ruled files out. |
+| `files.afterIndex` | Left once the full-text index has ruled files out. Absent when the query did not use it. |
+| `files.toRead`, `toReadBytes` | Left to read with a Parquet scan once the counts that need no data have been taken. |
+| `paths.counted` | Files a count took from the catalog's row counts, the minute counts or the index, without reading data. |
+| `paths.pageScan` | Files a count read on their encoded pages. |
+| `paths.located` | Files whose first rows were located on their encoded pages for a newest-first page. |
+| `paths.paging` | Files offered to a newest-first page read, which stops once the page is full. |
+| `paths.seriesIndex`, `samplePages`, `overlapping` | PromQL: sample files read through their series index, on the pages the metric selects, and overlapping files folded one after another. |
+| `objectReads`, `objectReadBytes` | Requests to object storage and the bytes they returned, the node's range cache included. |
+| `parquet` | What the Parquet scans skipped and read: file ranges, row groups and pages left out by statistics, Bloom filters and the page index, rows the pushed-down filters dropped and kept, and the time spent loading footers, summed over the scan's partitions. |
+
+PromQL counts each selector's files once per stream it reads, so a query with two selectors counts the files of both.
 
 **Errors**
 
