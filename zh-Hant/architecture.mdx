@@ -1,6 +1,6 @@
 ---
 title: "架構"
-description: "說明 MoleSignal 執行檔、PostgreSQL、物件儲存、角色與背景 Worker 如何協同運作。"
+description: "MoleSignal 二進位檔、PostgreSQL、物件儲存、角色與背景 Worker 如何協同運作。"
 "en_link": "/en-US/architecture"
 "zh-Hans_link": "/zh-Hans/architecture"
 "ja_link": "/ja/architecture"
@@ -11,105 +11,105 @@ description: "說明 MoleSignal 執行檔、PostgreSQL、物件儲存、角色�
 "pt-BR_link": "/pt-BR/architecture"
 ---
 
-MoleSignal 是一個內嵌網頁應用程式的 Rust 二進位檔。`[node].roles` 設定決定程序負責哪些工作。兩個外部服務儲存所有持久狀態：PostgreSQL 與物件儲存。
+MoleSignal 是一個內嵌網頁應用程式的 Rust 二進位檔。`[node].roles` 設定決定程序承擔哪些職責。兩個外部服務保存所有持久狀態：PostgreSQL 與物件儲存。
 
 ## 元件
 
 | 元件 | 職責 |
 |---|---|
-| HTTP API 與網頁介面 | 使用 `5080` 連接埠。提供產品 API、內嵌的網頁應用程式、`/metrics` 與健康檢查端點。 |
-| 擷取（Intake） | 透過 HTTP 與 OTLP gRPC（`4317`）接收遙測資料，驗證資料、套用資料遮罩與處理管線，並寫入 WAL 和記憶體緩衝區。 |
-| 預寫日誌（WAL） | 物件儲存中用來保存尚未刷寫之記錄的物件。系統在寫入 WAL 物件後才確認寫入。 |
-| 物件儲存 | Parquet 資料檔案、檢索索引附屬檔案、已封存的分割區清單、Profile 資料區塊、匯出檔案與較大的 Agent 證據。 |
-| PostgreSQL | 中繼資料：身分、組織、資料流與 schema、檔案目錄、產品資源與工作狀態。 |
-| 查詢引擎 | 以 Arrow 為基礎的 Apache DataFusion。執行 SQL 與相容於 PromQL 的查詢，利用目錄中繼資料與檢索索引排除不相關的檔案，並合併本機與聯合掃描。 |
-| 搜尋工作 | 持久化的非同步查詢，任何節點都可以從 PostgreSQL 領取。 |
-| Compactor | 合併檔案、執行保留原則，並維護目錄、索引與物件垃圾回收。 |
-| Alert | 評估規則、觸發升級通知、產生排程報告並執行連接器。 |
-| 合成監控執行器 | 執行合成監控。`standalone` 節點執行內建執行器，外部 Probe Agent 透過 `5084` 與 `5085` 連接埠連線。 |
+| HTTP API 與網頁介面 | `5080` 連接埠。提供產品 API、內嵌的網頁應用程式、`/metrics` 與健康檢查端點。 |
+| 接入（Intake） | 透過 HTTP 與 OTLP gRPC（`4317`）接收遙測資料，完成驗證，套用遮蔽與管線，並寫入 WAL 和記憶體緩衝。 |
+| 預寫日誌（WAL） | 物件儲存中保存尚未刷寫記錄的物件。WAL 物件寫入後才確認寫入。 |
+| 物件儲存 | Parquet 資料檔案、搜尋索引附屬檔、已封存的分區清單、Profile 資料區塊、匯出檔案與較大的 Agent 證據。 |
+| PostgreSQL | 中繼資料：身分、組織、資料流與 schema、檔案目錄、產品資源與任務狀態。 |
+| 查詢引擎 | 基於 Arrow 的 Apache DataFusion。執行 SQL 與相容 PromQL 的查詢，使用目錄中繼資料與搜尋索引篩減檔案，並合併本機與聯邦掃描。 |
+| 搜尋任務 | 持久化的非同步查詢，任何節點都可以從 PostgreSQL 領取。 |
+| Compactor | 合併檔案、執行保留策略，並維護目錄、索引與物件垃圾回收。 |
+| Alert | 評估規則、驅動升級、產生排程報告並執行連接器。 |
+| 合成監測執行器 | 執行合成監測。`standalone` 節點執行內建執行器，外部 Probe Agent 透過 `5084` 與 `5085` 連接埠連線。 |
 | Mole Agent | 透過共用的工具目錄調查問題，使用已登入使用者的權限。 |
 
-不使用 Kafka、Redis 或共識服務。快取儲存在程序記憶體和本機磁碟中，節點不會在本機磁碟上儲存已確認的資料。
+不涉及 Kafka、Redis 或共識服務。快取保存在程序記憶體和本機磁碟中，節點不會在本機磁碟上保存已確認的資料。
 
 ## 執行角色
 
-`[node].roles` 設定將一或多個角色組合到同一個程序中：
+`[node].roles` 設定把一個或多個角色組合進程序：
 
 | 角色 | 主要職責 |
 |---|---|
-| `standalone` | 在同一個程序內執行所有 API、網頁介面與 Worker。 |
-| `router` | 提供完整的 HTTP API 與網頁介面、限制速率，並將寫入轉送至 intake 節點、將查詢轉送至 querier 節點。 |
-| `intake` | 驗證、處理管線、資料遮罩、WAL、緩衝、刷寫成 Parquet，以及接管失效 intake 節點的 WAL。 |
-| `querier` | 執行其他節點轉送的查詢，以及非同步搜尋工作。 |
-| `compactor` | 檔案合併、保留原則與儲存維護。 |
-| `alert` | 規則評估、排班、升級通知、通知派送與連接器。 |
+| `standalone` | 在單一程序內執行所有 API、網頁介面與所有 Worker。 |
+| `router` | 完整的 HTTP API 與網頁介面、速率限制，以及把寫入轉送給 intake 節點、把查詢轉送給 querier 節點。 |
+| `intake` | 驗證、管線、遮蔽、WAL、緩衝、刷寫為 Parquet，以及接管遺失的 intake 節點的 WAL。 |
+| `querier` | 執行其他節點轉來的查詢，以及非同步搜尋任務。 |
+| `compactor` | 檔案合併、保留策略與儲存維護。 |
+| `alert` | 規則評估、排班、升級、投遞派送與連接器。 |
 
-所有角色都使用相同的二進位檔和同一套設定模型。變更角色後必須重新啟動，請參閱[依角色部署](/zh-Hant/deployment/role-based)。
+所有角色使用同一個二進位檔和同一套設定模型，更換角色需要重新啟動，請參閱[依角色部署](/zh-Hant/deployment/role-based)。
 
 ## 資料路徑
 
 <Frame caption="資料路徑">
-  <img src="/images/architecture/data-path_zh-Hant_light.svg" alt="寫入路徑：傳送端、通訊協定接收端、身分驗證與 IAM、schema、資料遮罩與處理管線、WAL 與 Arrow 緩衝區、Parquet 與檢索索引，最後是物件儲存和 PostgreSQL 中的目錄資料列。讀取路徑：查詢、規劃器與依組織改寫查詢、依目錄與索引排除不相關的檔案、DataFusion 或 PromQL、本機或聯合掃描，最後是結果資料列、NDJSON 或非同步搜尋工作" className="block dark:hidden" />
-  <img src="/images/architecture/data-path_zh-Hant_dark.svg" alt="寫入路徑：傳送端、通訊協定接收端、身分驗證與 IAM、schema、資料遮罩與處理管線、WAL 與 Arrow 緩衝區、Parquet 與檢索索引，最後是物件儲存和 PostgreSQL 中的目錄資料列。讀取路徑：查詢、規劃器與依組織改寫查詢、依目錄與索引排除不相關的檔案、DataFusion 或 PromQL、本機或聯合掃描，最後是結果資料列、NDJSON 或非同步搜尋工作" className="hidden dark:block" />
+  <img src="/images/architecture/data-path_zh-Hant_light.svg" alt="寫入路徑：傳送端、通訊協定接收端、驗證與 IAM、schema、遮蔽與管線、WAL 與 Arrow 緩衝、Parquet 與搜尋索引，最後是物件儲存和 PostgreSQL 中的目錄列。讀取路徑：查詢、規劃器與組織改寫、目錄與索引篩減、DataFusion 或 PromQL、本機或聯邦掃描，最後是結果列、NDJSON 或非同步搜尋任務" className="block dark:hidden" />
+  <img src="/images/architecture/data-path_zh-Hant_dark.svg" alt="寫入路徑：傳送端、通訊協定接收端、驗證與 IAM、schema、遮蔽與管線、WAL 與 Arrow 緩衝、Parquet 與搜尋索引，最後是物件儲存和 PostgreSQL 中的目錄列。讀取路徑：查詢、規劃器與組織改寫、目錄與索引篩減、DataFusion 或 PromQL、本機或聯邦掃描，最後是結果列、NDJSON 或非同步搜尋任務" className="hidden dark:block" />
 </Frame>
 
-刷寫時，先上傳檔案，再將檔案登錄至目錄，最後刪除本次刷寫涵蓋的 WAL 物件。查詢會讀取目錄，找出與查詢時間範圍和資料流重疊的檔案，因此只會從物件儲存讀取這些檔案。
+刷寫時先上傳檔案，再把它們登記到目錄，隨後刪除這次刷寫涵蓋的 WAL 物件。查詢會讀取目錄，找出與其時間範圍和資料流重疊的檔案，因此只有這些檔案會從物件儲存中讀取。
 
 ## 持久性與接管
 
-系統將包含寫入資料的 WAL 物件存入物件儲存後，才確認寫入。寫入同一資料集的物件期間收到的寫入會併入下一個物件，上限為 `[wal].max_group_size`。
+寫入所在的 WAL 物件寫進物件儲存後才確認。一個節點同時最多寫入 `[wal].concurrent_objects` 個 WAL 物件，節點收到的所有資料集共用這些物件：物件寫入期間到達的寫入，合併進下一個物件，最多 `[wal].max_group_size`。物件裡的所有資料集都刷寫後，物件才會被刪除。
 
-每個程序都會在 PostgreSQL 中登錄一個 WAL 寫入者。寫入者具有一個在叢集內唯一的 epoch，以及期限為 `[wal].lease_secs` 的租約。程序會持續續約，並在租約可能到期前停止確認寫入。
+每個程序在 PostgreSQL 中登記一個 WAL 寫入者。寫入者有一個在叢集內唯一的 epoch 和時長為 `[wal].lease_secs` 的租約，程序持續續約，並在租約可能過期之前停止確認寫入。
 
 | 事件 | 結果 |
 |---|---|
-| 節點當機或遺失磁碟 | 租約到期後，另一個 intake 節點會隔離該寫入者，發布上次已提交的刷寫之後的所有 WAL 記錄，並刪除這些物件。 |
-| 節點暫停後恢復 | 目錄會拒絕已隔離寫入者的刷寫，並捨棄其緩衝區中的資料列。節點改用新的 epoch 繼續接收寫入，由接管節點發布先前的記錄。 |
-| 節點收到 `SIGTERM` 並排空 | 停止確認寫入、刷寫緩衝區、刪除已刷寫資料的 WAL 物件，並釋放寫入者。其他節點會立即接管剩餘部分。 |
-| 接管途中失敗 | 下一輪會從上次已提交的刷寫繼續。刷寫使用確定性的 ID，同一筆記錄不會發布兩次。 |
+| 節點當機或遺失磁碟 | 租約過期後，另一個 intake 節點隔離（fence）該寫入者，把它的 WAL 物件讀一遍，發布每個資料集最後一次已提交刷寫之後的記錄，並刪除這些物件。 |
+| 節點停頓後恢復 | 目錄拒絕已被隔離的寫入者的刷寫，它緩衝中的資料列會被丟棄。節點換一個新 epoch 繼續接收寫入，之前的記錄由接管的節點發布。 |
+| 節點收到 `SIGTERM` 進行排空 | 停止確認寫入，刷寫緩衝，刪除已刷寫資料的 WAL 物件並釋放寫入者，剩餘部分立即由其他節點接管。 |
+| 接管途中失敗 | 下一輪從最後一次已提交刷寫繼續。刷寫帶有確定的 ID，同一筆記錄不會發布兩次。 |
 
-intake 節點依資料集進行雜湊，將接管工作分配給仍在運作的 intake 節點，並每隔 `[wal].takeover_interval_secs` 檢查租約已到期的寫入者。失效節點已確認的記錄可在接管節點發布後再次查詢。
+intake 節點依寫入者在存活的 intake 節點之間雜湊分擔接管工作，每 `[wal].takeover_interval_secs` 檢查一次租約已過期的寫入者。遺失的節點已確認的記錄，在接管發布後即可再次查詢。
 
-## 資料儲存位置
+## 資料存放位置
 
 | 位置 | 內容 |
 |---|---|
 | PostgreSQL | 中繼資料與檔案目錄。 |
-| 物件儲存 | `artifacts/v1/...` 資料與索引檔案、`manifests/v1/...` 已封存的分割區清單、`wal/v1/...` 包含尚未刷寫記錄的 WAL 物件、`search_jobs/v1/...` 搜尋工作的結果，以及 Profile 與工作階段重播等其他資料區塊。物件依組織、訊號類型、資料集與時間分割區歸類。 |
-| 節點的本機磁碟 | `./data/cache` 下的選用快取，可以重建。 |
+| 物件儲存 | `artifacts/v1/...` 資料與索引檔案、`manifests/v1/...` 已封存的分區清單、`wal/v1/...` 尚未刷寫記錄的 WAL 物件（依寫入者歸類，不依組織）、`search_jobs/v1/...` 搜尋任務的結果，以及 Profile 與工作階段重播等其他資料區塊。物件依組織、訊號類型、資料集與時間分區歸類。 |
+| 節點的本機磁碟 | 選用的 `./data/cache` 下的快取，可以重建。 |
 
-資料流與組織是邏輯概念：資料流在物件儲存中對應一個資料集，在 PostgreSQL 中對應一筆中繼資料；組織對應一個物件前置詞，以及由查詢規劃器強制執行的範圍。
+資料流與組織是邏輯概念：資料流在物件儲存中對應一個資料集，在 PostgreSQL 中對應一列中繼資料；組織對應一個物件前綴，以及由查詢規劃器強制執行的範圍。
 
 ## 背景 Worker
 
 | Worker | 執行位置 | 預設間隔 |
 |---|---|---|
 | 心跳與過期節點清理 | 每個節點 | 5 秒、60 秒 |
-| 物件儲存健康檢查 | 每個節點 | 30 秒 |
-| 擷取資料刷寫 | `intake` | 30 秒或達到緩衝區門檻 |
+| 物件儲存健康探測 | 每個節點 | 30 秒 |
+| 接入刷寫 | `intake` | 30 秒或達到緩衝閾值 |
 | 合併與保留 | `compactor` | 300 秒 |
-| 目錄封存、索引建置、垃圾回收與核對 | `compactor` | 30 到 300 秒 |
-| 告警評估與升級通知派送 | `alert` | 30 秒、10 秒 |
+| 目錄封存、索引建置、垃圾回收與對帳 | `compactor` | 30 到 300 秒 |
+| 告警評估與升級派送 | `alert` | 30 秒、10 秒 |
 | 排程報告 | `alert` | 每 60 秒檢查一次到期的報告 |
-| 搜尋工作 | 提供 API 的節點 | 視需要領取 |
-| ACME 核發與續期 | 終止 TLS 的節點 | 60 秒、6 小時 |
-| 自身遙測收集 | 每個節點 | 指標每 15 秒收集一次 |
+| 搜尋任務 | 提供 API 的節點 | 依需求領取 |
+| ACME 簽發與續期 | 終止 TLS 的節點 | 60 秒、6 小時 |
+| 自我遙測收集 | 每個節點 | 指標 15 秒 |
 
-所選角色決定工作分配，因此同一項工作不會由多個程序重複執行。多個 `compactor` 節點依資料流與組織分工，多個 `alert` 節點依規則、報告、處理管線與連接器分工，請參閱[依角色部署](/zh-Hant/deployment/role-based#compactor-節點之間的分工)與 [Alert 節點之間的分工](/zh-Hant/deployment/role-based#alert-節點之間的分工)。如需所有間隔，請參閱[設定](/zh-Hant/configuration)。
+任務歸屬由所選角色決定，因此重複的程序不會都執行同一項任務。多個 `compactor` 節點依資料流與組織分工，多個 `alert` 節點依規則、報告、管線與連接器分工，請參閱[依角色部署](/zh-Hant/deployment/role-based#compactor-節點之間的分工)與 [Alert 節點之間的分工](/zh-Hant/deployment/role-based#alert-節點之間的分工)。所有間隔請參閱[設定](/zh-Hant/configuration)。
 
 ## 授權
 
-身分驗證會產生 IAM 內容。授權會讀取資料庫中的權限、角色、資源關係與明確的跨組織授權。資源處理邏輯會在變更前載入目標資源、驗證資源所屬的組織，並授權要求的操作，請參閱[安全性與多租戶](/zh-Hant/security)。
+驗證會產生 IAM 上下文。授權讀取資料庫中的權限、角色、資源關係與明確的跨組織授權。資源處理邏輯在變更之前會載入目標資源、驗證組織歸屬並授權請求的操作，請參閱[安全與多租戶](/zh-Hant/security)。
 
 ## 網頁應用程式
 
-網頁應用程式內建於二進位檔中，與 API 共用 HTTP 連接埠。功能快照決定要顯示哪些選單項目，後端仍會對隱藏的選單項目執行權限檢查。
+網頁應用程式內建在二進位檔中，與 API 共用 HTTP 連接埠。能力快照決定顯示哪些選單項目，被隱藏的選單項目仍然受後端權限檢查保護。
 
 <CardGroup cols={2}>
   <Card title="核心概念" icon="diagram-project" href="/zh-Hant/concepts">
-    瞭解訊號、資料流、組織與儲存。
+    了解訊號、資料流、組織與儲存。
   </Card>
   <Card title="依角色部署" icon="server" href="/zh-Hant/deployment/role-based">
-    在獨立的程序中執行各個角色。
+    在獨立程序中執行各個角色。
   </Card>
 </CardGroup>

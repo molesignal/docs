@@ -1,6 +1,6 @@
 ---
 title: "Architektur"
-description: "So greifen die ausführbare MoleSignal-Datei, PostgreSQL, Objektspeicher, Rollen und Hintergrundprozesse ineinander."
+description: "Wie das MoleSignal-Binary, PostgreSQL, Objektspeicher, Rollen und Hintergrundworker zusammenspielen."
 "en_link": "/en-US/architecture"
 "zh-Hans_link": "/zh-Hans/architecture"
 "zh-Hant_link": "/zh-Hant/architecture"
@@ -11,105 +11,105 @@ description: "So greifen die ausführbare MoleSignal-Datei, PostgreSQL, Objektsp
 "pt-BR_link": "/pt-BR/architecture"
 ---
 
-MoleSignal besteht aus einer einzigen Rust-Binärdatei mit eingebetteter Webanwendung. Die Einstellung `[node].roles` legt fest, welche Aufgaben ein Prozess übernimmt. Zwei externe Dienste speichern alle persistenten Daten: PostgreSQL und der Objektspeicher.
+MoleSignal ist eine einzelne Rust-Binärdatei, die die Webanwendung einbettet. Die Einstellung `[node].roles` legt fest, welche Aufgaben ein Prozess übernimmt. Zwei externe Dienste halten den gesamten dauerhaften Zustand: PostgreSQL und Object Storage.
 
 ## Komponenten
 
 | Komponente | Aufgabe |
 |---|---|
-| HTTP-API und Weboberfläche | Port `5080`. Stellt die Produkt-API, die eingebettete Webanwendung, `/metrics` und den Endpunkt zur Zustandsprüfung bereit. |
-| Datenannahme | Empfängt Telemetriedaten über HTTP und OTLP gRPC (`4317`), validiert sie, wendet Maskierung und Pipelines an und schreibt sie in das WAL und einen Arbeitsspeicherpuffer. |
-| Write-Ahead-Log (WAL) | Objekte im Objektspeicher enthalten die noch nicht als Parquet gespeicherten Datensätze. Die Datenannahme bestätigt einen Schreibvorgang erst, wenn das zugehörige WAL-Objekt gespeichert ist. |
-| Objektspeicher | Parquet-Datendateien, separate Suchindexdateien, versiegelte Partitionsmanifeste, Profil-Blobs, Exporte und umfangreiche Belegdaten des Agents. |
-| PostgreSQL | Metadaten: Identitäten, Organisationen, Streams und Schemata, Dateikatalog, Produktressourcen und Auftragsstatus. |
-| Abfrage-Engine | Apache DataFusion auf Basis von Arrow. Führt SQL- und PromQL-kompatible Abfragen aus, schließt anhand von Katalogmetadaten und Suchindizes nicht benötigte Dateien aus und führt lokale und föderierte Scans zusammen. |
-| Suchaufträge | Persistente asynchrone Abfragen, die Abfrageknoten aus PostgreSQL übernehmen. |
-| Kompaktierung | Führt Dateien zusammen, setzt Aufbewahrungsregeln um, pflegt den Katalog und die Indizes und bereinigt nicht mehr benötigte Objekte. |
-| Alarmierung | Wertet Regeln aus, steuert Eskalationen, erstellt geplante Berichte und führt Konnektoren aus. |
-| Probe-Runner | Führt synthetische Monitore aus. Ein eigenständiger Knoten nutzt einen integrierten Runner. Externe Probe Agents verbinden sich über die Ports `5084` und `5085`. |
-| Mole Agent | Untersucht Probleme mithilfe des gemeinsamen Werkzeugkatalogs und nutzt dabei die Berechtigungen des angemeldeten Kontos. |
+| HTTP-API und Web-UI | Port `5080`. Stellt die Produkt-API, die eingebettete Webanwendung, `/metrics` und den Health-Endpunkt bereit. |
+| Intake | Nimmt Telemetriedaten über HTTP und OTLP gRPC (`4317`) entgegen, validiert sie, wendet Maskierung und Pipelines an und schreibt sie in das WAL und in einen In-Memory-Puffer. |
+| Write-Ahead-Log (WAL) | Objekte im Object Storage, die die noch nicht geschriebenen (geflushten) Datensätze enthalten. Ein Schreibvorgang wird erst bestätigt, nachdem sein WAL-Objekt gespeichert ist. |
+| Object Storage | Parquet-Datendateien, Sidecars für den Suchindex, versiegelte Partition-Manifeste, Profil-Blobs, Exporte und umfangreiche Agent-Belege. |
+| PostgreSQL | Metadaten: Identitäten, Organisationen, Streams und Schemas, der Dateikatalog, Produktressourcen und Job-Status. |
+| Query-Engine | Apache DataFusion auf Arrow. Führt SQL- und PromQL-kompatible Abfragen aus, reduziert Dateien mithilfe von Katalog-Metadaten und Suchindizes (Pruning) und führt lokale und föderierte Scans zusammen. |
+| Suchjobs | Dauerhafte asynchrone Abfragen, die Querier-Knoten aus PostgreSQL übernehmen. |
+| Compactor | Führt Dateien zusammen, wendet die Aufbewahrung an und pflegt Katalog, Indizes und Objektreste (Garbage). |
+| Alert | Wertet Regeln aus, steuert Eskalationen, erstellt geplante Berichte und betreibt Konnektoren. |
+| Probe-Runner | Führt synthetische Monitore aus. Ein Standalone-Knoten führt einen integrierten Runner aus, externe Probe Agents verbinden sich über die Ports `5084` und `5085`. |
+| Mole Agent | Untersucht Probleme über den gemeinsamen Tool-Katalog, mit den Berechtigungen des angemeldeten Benutzers. |
 
-MoleSignal benötigt weder Kafka noch Redis noch einen Konsensdienst. Caches liegen im Prozessspeicher und auf dem lokalen Datenträger. Kein Knoten hält bestätigte Daten auf seinem lokalen Datenträger vor.
+Es gibt keinen Kafka-, Redis- oder Konsensdienst. Caches liegen im Arbeitsspeicher des Prozesses und auf der lokalen Festplatte. Kein Knoten speichert bestätigte Daten auf seiner lokalen Festplatte.
 
 ## Laufzeitrollen
 
-Die Einstellung `[node].roles` weist dem Prozess eine oder mehrere Rollen zu:
+Die Einstellung `[node].roles` kombiniert eine oder mehrere Rollen in einem Prozess:
 
 | Rolle | Hauptaufgabe |
 |---|---|
-| `standalone` | Alle APIs, die Weboberfläche und alle Worker in einem Prozess. |
-| `router` | Vollständige HTTP-API und Weboberfläche, Ratenbegrenzung sowie Weiterleitung von Schreibvorgängen an Datenannahmeknoten und von Abfragen an Abfrageknoten. |
-| `intake` | Validierung, Pipelines, Maskierung, WAL, Puffer, Schreiben der Pufferdaten als Parquet und Übernahme des WAL ausgefallener Datenannahmeknoten. |
-| `querier` | Ausführung von Abfragen, die andere Knoten weiterleiten, sowie von asynchronen Suchaufträgen. |
+| `standalone` | Alle APIs, die Web-UI und alle Worker in einem Prozess. |
+| `router` | Die vollständige HTTP-API und Web-UI, Ratenbegrenzung sowie die Weiterleitung von Schreibvorgängen an Intake-Knoten und von Abfragen an Querier-Knoten. |
+| `intake` | Validierung, Pipelines, Maskierung, WAL, Puffer, Flush nach Parquet und Übernahme des WAL ausgefallener Intake-Knoten. |
+| `querier` | Ausführung von Abfragen, die andere Knoten weiterleiten, sowie asynchrone Suchjobs. |
 | `compactor` | Dateikompaktierung, Aufbewahrung und Speicherwartung. |
-| `alert` | Regelauswertung, Zeitplanung, Eskalation, Versand und Konnektoren. |
+| `alert` | Regelauswertung, Zeitpläne, Eskalation, Zustellung und Konnektoren. |
 
-Alle Rollen verwenden dieselbe Binärdatei und dasselbe Konfigurationsmodell. Rollenänderungen erfordern einen Neustart. Siehe [Rollenbasierte Bereitstellung](/de/deployment/role-based).
+Dieselbe Binärdatei und dasselbe Konfigurationsmodell gelten für jede Rolle. Ein Rollenwechsel erfordert einen Neustart. Siehe [Rollenbasierte Bereitstellung](/de/deployment/role-based).
 
 ## Datenpfad
 
-<Frame caption="Data path">
-  <img src="/images/architecture/data-path_de_light.svg" alt="Schreibpfad: Sender, Protokollempfänger, Authentifizierung und IAM, Schema, Maskierung und Pipeline, WAL und Arrow-Puffer, Parquet und Suchindex, dann Objektspeicher und ein Katalogeintrag in PostgreSQL. Lesepfad: Abfrage, Abfrageplaner und Umschreibung nach Organisation, Dateiauswahl anhand von Katalog und Index, DataFusion oder PromQL, lokaler oder föderierter Scan, dann Ergebniszeilen, NDJSON oder ein asynchroner Suchauftrag" className="block dark:hidden" />
-  <img src="/images/architecture/data-path_de_dark.svg" alt="Schreibpfad: Sender, Protokollempfänger, Authentifizierung und IAM, Schema, Maskierung und Pipeline, WAL und Arrow-Puffer, Parquet und Suchindex, dann Objektspeicher und ein Katalogeintrag in PostgreSQL. Lesepfad: Abfrage, Abfrageplaner und Umschreibung nach Organisation, Dateiauswahl anhand von Katalog und Index, DataFusion oder PromQL, lokaler oder föderierter Scan, dann Ergebniszeilen, NDJSON oder ein asynchroner Suchauftrag" className="hidden dark:block" />
+<Frame caption="Datenpfad">
+  <img src="/images/architecture/data-path_de_light.svg" alt="Schreibpfad: Sender, Protokoll-Receiver, Authentifizierung und IAM, Schema, Maskierung und Pipeline, WAL und Arrow-Puffer, Parquet und Suchindex, dann Object Storage und eine Katalogzeile in PostgreSQL. Lesepfad: Abfrage, Planer und Organisations-Rewrite, Pruning über Katalog und Index, DataFusion oder PromQL, lokaler oder föderierter Scan, dann Zeilen, NDJSON oder ein asynchroner Suchjob" className="block dark:hidden" />
+  <img src="/images/architecture/data-path_de_dark.svg" alt="Schreibpfad: Sender, Protokoll-Receiver, Authentifizierung und IAM, Schema, Maskierung und Pipeline, WAL und Arrow-Puffer, Parquet und Suchindex, dann Object Storage und eine Katalogzeile in PostgreSQL. Lesepfad: Abfrage, Planer und Organisations-Rewrite, Pruning über Katalog und Index, DataFusion oder PromQL, lokaler oder föderierter Scan, dann Zeilen, NDJSON oder ein asynchroner Suchjob" className="hidden dark:block" />
 </Frame>
 
-Bei einem Flush lädt der Knoten zuerst die Dateien hoch und trägt sie anschließend in den Katalog ein. Danach löscht er die zugehörigen WAL-Objekte. Bei einer Abfrage ermittelt die Abfrage-Engine anhand des Katalogs, welche Dateien zum abgefragten Stream gehören und sich mit dem abgefragten Zeitraum überschneiden. Nur diese Dateien ruft sie aus dem Objektspeicher ab.
+Ein Flush lädt zuerst die Dateien hoch und erfasst sie danach im Katalog. Anschließend löscht er die WAL-Objekte, die er abdeckt. Eine Abfrage liest den Katalog, um die Dateien zu finden, die sich mit ihrem Zeitbereich und Stream überschneiden. So werden nur diese Dateien aus dem Object Storage geladen.
 
 ## Dauerhaftigkeit und Übernahme
 
-Die Datenannahme bestätigt einen Schreibvorgang erst, wenn das zugehörige WAL-Objekt im Objektspeicher liegt. Während ein Objekt für einen Datensatzverbund geschrieben wird, fasst die Datenannahme weitere Schreibvorgänge für denselben Datensatzverbund im nächsten Objekt zusammen, bis zum Grenzwert `[wal].max_group_size`.
+Ein Schreibvorgang wird erst bestätigt, nachdem das WAL-Objekt, das ihn enthält, im Object Storage liegt. Ein Knoten schreibt bis zu `[wal].concurrent_objects` WAL-Objekte gleichzeitig, und alle Datasets, die er aufnimmt, teilen sich diese Objekte: Schreibvorgänge, die eintreffen, während ein Objekt geschrieben wird, gelangen gemeinsam in das nächste Objekt, bis maximal `[wal].max_group_size`. Ein Objekt wird gelöscht, sobald jedes darin enthaltene Dataset geflusht wurde.
 
-Jeder Prozess registriert einen WAL-Writer in PostgreSQL. Der Writer hat eine clusterweit eindeutige Epoche und eine Lease mit der Dauer `[wal].lease_secs`. Der Prozess verlängert die Lease und stellt die Bestätigung von Schreibvorgängen ein, bevor sie ablaufen kann.
+Jeder Prozess registriert einen WAL-Writer in PostgreSQL. Der Writer besitzt eine clusterweit eindeutige Epoche und eine Lease von `[wal].lease_secs`, die der Prozess erneuert. Ein Prozess hört auf, Schreibvorgänge zu bestätigen, bevor seine Lease ablaufen kann.
 
-| Ereignis | Ablauf |
+| Ereignis | Was geschieht |
 |---|---|
-| Ein Knoten stürzt ab oder verliert seinen Datenträger | Nach Ablauf der Lease sperrt ein anderer Datenannahmeknoten den Writer mittels Fencing, veröffentlicht alle WAL-Datensätze nach dem letzten festgeschriebenen Flush und löscht die Objekte. |
-| Ein Knoten pausiert und kehrt zurück | Der Katalog weist Flushes des gesperrten Writers zurück, und der zurückgekehrte Knoten verwirft dessen gepufferte Zeilen. Der Knoten verwendet eine neue Epoche und nimmt weiter Schreibvorgänge an. Der übernehmende Knoten veröffentlicht die früheren Datensätze. |
-| Ein Knoten fährt bei `SIGTERM` kontrolliert herunter | Er bestätigt keine weiteren Schreibvorgänge, schreibt seine Pufferdaten als Parquet, löscht die WAL-Objekte der gespeicherten Daten und gibt seinen Writer frei. Ein anderer Knoten übernimmt sofort die verbleibenden Daten. |
-| Eine Übernahme bricht vorzeitig ab | Der nächste Versuch setzt beim letzten festgeschriebenen Flush an. Jeder Flush hat eine deterministische ID, sodass kein Datensatz doppelt veröffentlicht wird. |
+| Ein Knoten stürzt ab oder verliert seine Festplatte | Sobald seine Lease abgelaufen ist, sperrt (Fencing) ein anderer Intake-Knoten den Writer, liest dessen WAL-Objekte einmal, veröffentlicht die Datensätze jedes Datasets nach dem letzten festgeschriebenen Flush und löscht die Objekte. |
+| Ein Knoten pausiert und kehrt zurück | Der Katalog weist die Flushes des gesperrten Writers ab, und dessen gepufferte Zeilen werden verworfen. Der Knoten übernimmt eine neue Epoche und nimmt weiterhin Schreibvorgänge an. Der übernehmende Knoten veröffentlicht die früheren Datensätze. |
+| Ein Knoten fährt bei `SIGTERM` herunter (Drain) | Er hört auf zu bestätigen, flusht seine Puffer, löscht die WAL-Objekte der geflushten Daten und gibt seinen Writer frei. So übernimmt ein anderer Knoten sofort alles, was übrig ist. |
+| Eine Übernahme bricht zur Hälfte ab | Die nächste Runde setzt beim letzten festgeschriebenen Flush fort. Ein Flush trägt eine deterministische ID, daher wird ein Datensatz nie doppelt veröffentlicht. |
 
-Die Datenannahmeknoten verteilen die Übernahmearbeit per Hashing der Datensatzverbünde auf die aktiven Datenannahmeknoten und prüfen alle `[wal].takeover_interval_secs` auf Writer mit abgelaufener Lease. Sobald der übernehmende Knoten die vom ausgefallenen Knoten bestätigten Datensätze veröffentlicht, lassen sie sich wieder abfragen.
+Intake-Knoten teilen sich die Übernahmearbeit, indem sie abgelaufene Writer per Hash auf die aktiven Intake-Knoten verteilen. Sie prüfen alle `[wal].takeover_interval_secs` auf abgelaufene Writer. Datensätze, die ein ausgefallener Knoten bestätigt hat, sind wieder abfragbar, sobald die Übernahme sie veröffentlicht hat.
 
-## Speicherorte
+## Was wo liegt
 
-| Speicherort | Inhalt |
+| Ort | Inhalt |
 |---|---|
-| PostgreSQL | Metadaten und Dateikatalog. |
-| Objektspeicher | `artifacts/v1/...` für Daten- und Indexdateien, `manifests/v1/...` für versiegelte Partitionsmanifeste, `wal/v1/...` für WAL-Objekte mit noch nicht als Parquet gespeicherten Datensätzen, `search_jobs/v1/...` für Ergebnisse von Suchaufträgen und weitere Blobs wie Profile und Sitzungsaufzeichnungen. Die Objekte sind nach Organisation, Signaltyp, Datensatzverbund und Zeitpartition gruppiert. |
-| Lokaler Datenträger eines Knotens | Optionale Caches unter `./data/cache`, die sich neu aufbauen lassen. |
+| PostgreSQL | Metadaten und der Dateikatalog. |
+| Object Storage | Daten- und Indexdateien unter `artifacts/v1/...`, versiegelte Partition-Manifeste unter `manifests/v1/...`, WAL-Objekte noch nicht geflushter Datensätze unter `wal/v1/...` (nach Writer gruppiert, nicht nach Organisation), Ergebnisse von Suchjobs unter `search_jobs/v1/...` sowie weitere Blobs wie Profile und Session Replays. Objekte sind nach Organisation, Signaltyp, Dataset und Zeitpartition gruppiert. |
+| Lokale Festplatte eines Knotens | Optionale Caches unter `./data/cache`, die sich neu aufbauen lassen. |
 
-Streams und Organisationen sind logische Einheiten: Ein Stream entspricht einem Datensatzverbund im Objektspeicher und einer Metadatenzeile in PostgreSQL. Eine Organisation entspricht einem Präfix und einem Geltungsbereich, den der Abfrageplaner durchsetzt.
+Streams und Organisationen sind logisch: Ein Stream ist ein Dataset im Object Storage und eine Metadatenzeile in PostgreSQL. Eine Organisation ist ein Präfix und ein Geltungsbereich, den der Query-Planer durchsetzt.
 
 ## Hintergrund-Worker
 
 | Worker | Läuft auf | Standardintervall |
 |---|---|---|
-| Heartbeat und Bereinigung inaktiver Knoten | Jedem Knoten | 5 Sekunden, 60 Sekunden |
-| Zustandsprüfung des Objektspeichers | Jedem Knoten | 30 Sekunden |
-| Flush der Datenannahme | `intake` | 30 Sekunden oder beim Erreichen des Pufferschwellenwerts |
+| Heartbeat, Bereinigung veralteter Knoten | Jedem Knoten | 5 Sekunden, 60 Sekunden |
+| Health-Probe des Object Stores | Jedem Knoten | 30 Sekunden |
+| Intake-Flush | `intake` | 30 Sekunden oder Pufferschwelle |
 | Kompaktierung und Aufbewahrung | `compactor` | 300 Sekunden |
-| Katalogversiegelung, Indexaufbau, Garbage Collection und Abgleich | `compactor` | 30 bis 300 Sekunden |
-| Alarmauswertung und Auslösung von Eskalationen | `alert` | 30 Sekunden, 10 Sekunden |
-| Geplante Berichte | `alert` | Prüfung auf fällige Berichte alle 60 Sekunden |
-| Suchaufträge | Knoten, die die API bereitstellen | Übernahme bei Bedarf |
-| ACME-Zertifikatsausstellung und -erneuerung | Knoten, die TLS terminieren | 60 Sekunden, 6 Stunden |
-| Erfassung eigener Telemetriedaten | Jedem Knoten | 15 Sekunden für Metriken |
+| Katalog-Versiegelung, Indexaufbau, Garbage Collection, Abgleich | `compactor` | 30 bis 300 Sekunden |
+| Alert-Auswertung und Eskalationsversand | `alert` | 30 Sekunden, 10 Sekunden |
+| Geplante Berichte | `alert` | Alle 60 Sekunden prüft ein Tick, welche Berichte fällig sind |
+| Suchjobs | Knoten, die die API bereitstellen | Werden bei Bedarf übernommen |
+| ACME-Ausstellung und -Erneuerung | Knoten, die TLS terminieren | 60 Sekunden, 6 Stunden |
+| Erfassung der Selbsttelemetrie | Jedem Knoten | 15 Sekunden für Metriken |
 
-Die gewählte Rolle bestimmt die Zuständigkeit. So führen mehrere Prozesse nicht alle denselben Auftrag aus. Mehrere `compactor`-Knoten teilen die Arbeit nach Stream und Organisation auf. Mehrere `alert`-Knoten teilen die Arbeit nach Regel, Bericht, Pipeline und Konnektor auf. Siehe [Rollenbasierte Bereitstellung](/de/deployment/role-based#aufgabenverteilung-zwischen-compactor-knoten) und [Arbeitsteilung zwischen Alarmierungsknoten](/de/deployment/role-based#aufgabenverteilung-zwischen-alert-knoten). Alle Intervalle stehen unter [Konfiguration](/de/configuration).
+Die Zuständigkeit folgt der gewählten Rolle, sodass doppelte Prozesse nicht alle dieselbe Aufgabe ausführen. Mehrere `compactor`-Knoten teilen ihre Arbeit nach Stream und Organisation auf, mehrere `alert`-Knoten nach Regel, Bericht, Pipeline und Konnektor. Siehe [Rollenbasierte Bereitstellung](/de/deployment/role-based#aufgabenverteilung-zwischen-compactor-knoten) und [Arbeitsaufteilung zwischen Alert-Knoten](/de/deployment/role-based#aufgabenverteilung-zwischen-alert-knoten). Alle Intervalle finden Sie unter [Konfiguration](/de/configuration).
 
 ## Autorisierung
 
-Die Authentifizierung erzeugt einen IAM-Kontext. Die Autorisierung greift auf die in der Datenbank hinterlegten Berechtigungen, Rollen, Ressourcenbeziehungen und expliziten organisationsübergreifenden Freigaben zu. Ressourcen-Handler laden die Zielressource, prüfen die Organisationszugehörigkeit und autorisieren die angeforderte Aktion vor einer Änderung. Siehe [Sicherheit und Mandantenfähigkeit](/de/security).
+Die Authentifizierung erzeugt einen IAM-Kontext. Die Autorisierung liest datenbankgestützte Berechtigungen, Rollen, Ressourcenbeziehungen und explizite organisationsübergreifende Freigaben. Ressourcen-Handler laden das Zielobjekt, prüfen die Zugehörigkeit zur Organisation und autorisieren die angeforderte Aktion, bevor eine Änderung erfolgt. Siehe [Sicherheit und Mandantenfähigkeit](/de/security).
 
 ## Webanwendung
 
-Die Webanwendung ist in die Binärdatei integriert und nutzt denselben HTTP-Port. Die Momentaufnahme der verfügbaren Funktionen bestimmt, welche Menüeinträge angezeigt werden. Das Backend prüft die Berechtigungen auch für ausgeblendete Menüeinträge.
+Die Webanwendung ist in der Binärdatei enthalten und nutzt denselben HTTP-Port. Der Capability-Snapshot steuert, welche Menüeinträge erscheinen. Ein ausgeblendeter Eintrag bleibt durch die Berechtigungsprüfung des Backends geschützt.
 
 <CardGroup cols={2}>
   <Card title="Grundkonzepte" icon="diagram-project" href="/de/concepts">
-    Lernen Sie Signale, Streams, Organisationen und die Datenspeicherung kennen.
+    Signale, Streams, Organisationen und Speicher kennenlernen.
   </Card>
-  <Card title="Rollenbasierte Bereitstellung" icon="server" href="/de/deployment/role-based">
-    Führen Sie Rollen in separaten Prozessen aus.
+  <Card title="Rollenbasiertes Deployment" icon="server" href="/de/deployment/role-based">
+    Rollen in separaten Prozessen ausführen.
   </Card>
 </CardGroup>
