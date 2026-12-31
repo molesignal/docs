@@ -62,8 +62,8 @@ Set roles in the configuration file or with environment variables. Environment v
 
     [cluster]
     advertise_addr = "10.0.1.21:5082"
-    heartbeat_interval_secs = 5
-    peer_timeout_secs = 15
+    heartbeat_interval = "5s"
+    peer_timeout = "15s"
     ```
   </Tab>
   <Tab title="Environment variables">
@@ -89,7 +89,7 @@ Set roles in the configuration file or with environment variables. Environment v
 
 Every node of a cluster must use the same PostgreSQL database and the same object storage, and must share these settings: `MS_CIPHER_KEY`, `MS_AUTH_JWT_SECRET_OVERRIDE` (when a fixed signing secret is needed), and `MS_SELF_TELEMETRY_CLUSTER_TOKEN`. Give every node a unique `[node].id` and an `advertise_addr` that its peers can reach on the internal gRPC port.
 
-Every process takes a writer epoch from PostgreSQL when it starts, so a node that comes back, with or without its disk, never reuses one. A process whose lease lapsed, because it paused or could not reach PostgreSQL for longer than `[wal].lease_secs`, is fenced: its flushes are refused and its buffered rows are dropped, the node that took its WAL over publishes those rows, and the process takes a new epoch and keeps accepting writes.
+Every process takes a writer epoch from PostgreSQL when it starts, so a node that comes back, with or without its disk, never reuses one. A process whose lease lapsed, because it paused or could not reach PostgreSQL for longer than `[wal].lease`, is fenced: its flushes are refused and its buffered rows are dropped, the node that took its WAL over publishes those rows, and the process takes a new epoch and keeps accepting writes.
 
 ## Data flow
 
@@ -117,7 +117,7 @@ A SQL or PromQL request reaches the router, which checks authorization, admissio
   <img src="/images/architecture/query_en_dark.svg" alt="Query path: the router checks authorization, admission, and the result cache, then sends the query to one querier node over internal gRPC. The querier finds files in the PostgreSQL catalog, reads them from object storage, and returns the result. Dashed paths lead to async search jobs, remote clusters, and other queriers" className="hidden dark:block" />
 </Frame>
 
-A query reads the files that the file catalog lists. In a role-split cluster, a record that an intake node still buffers becomes visible to queries after the next flush, within `[intake].flush_interval_secs` (30 seconds by default) or sooner when the buffer reaches its size limit.
+A query reads the files that the file catalog lists. In a role-split cluster, a record that an intake node still buffers becomes visible to queries after the next flush, within `[intake].flush_interval` (30 seconds by default) or sooner when the buffer reaches its size limit.
 
 ### Asynchronous search jobs
 
@@ -139,7 +139,7 @@ Add `?clusters=local,<cluster-name>` to a query to include remote clusters. The 
 
 ## Cluster membership
 
-There is no gossip or consensus component. Every node writes a heartbeat row to PostgreSQL with its id, roles, and `advertise_addr`, every `[cluster].heartbeat_interval_secs` (default 5). Peers whose last heartbeat is older than `[cluster].peer_timeout_secs` (default 15) are ignored, and rows that stay silent for five minutes are removed. A node finds peers by reading that table and filtering by role, and caches the result for up to 2 seconds. A `standalone` node handles writes and queries in its own process and forwards nothing.
+There is no gossip or consensus component. Every node writes a heartbeat row to PostgreSQL with its id, roles, and `advertise_addr`, every `[cluster].heartbeat_interval` (default 5 seconds). Peers whose last heartbeat is older than `[cluster].peer_timeout` (default 15 seconds) are ignored, and rows that stay silent for five minutes are removed. A node finds peers by reading that table and filtering by role, and caches the result for up to 2 seconds. A `standalone` node handles writes and queries in its own process and forwards nothing.
 
 A node that receives `SIGTERM` or `SIGINT` deletes its own row before it finishes its remaining work, so peers stop using it within 2 seconds instead of waiting for the timeout. A drain through `POST /api/v1/node/drain` deletes the row at the next heartbeat.
 
@@ -154,14 +154,14 @@ Several nodes can run the `compactor` role at the same time. Each stream and eac
 | File compaction, metric downsampling, and retention | Stream | The owner of the stream |
 | Partition manifest sealing | Stream | The owner of the stream |
 | Index rebuild and catalog reconciliation | Organization | The owner of the organization |
-| Delayed object deletion | Delete queue entry | Every compactor node. A node claims an entry with a lease of `[storage.gc].lease_secs` before it deletes the object. |
+| Delayed object deletion | Delete queue entry | Every compactor node. A node claims an entry with a lease of `[storage.gc].lease` before it deletes the object. |
 | Expiry of session replay segments and investigation stacks | Not divided | Every compactor node. Deleting an expired item again has no effect. |
 
 The owner comes from rendezvous hashing over the ids of the live compactor nodes. Nodes that see the same members compute the same owner, without a coordinator or a lock table. When a node joins or leaves, only the streams and organizations of that node move.
 
-- **Node failure.** A node that stops sending heartbeats leaves the membership after `[cluster].peer_timeout_secs`. Node discovery is cached for up to 2 seconds, so with the default settings the remaining nodes take over its streams and organizations about 17 seconds after the last heartbeat, and process them in the next round of each worker.
+- **Node failure.** A node that stops sending heartbeats leaves the membership after `[cluster].peer_timeout`. Node discovery is cached for up to 2 seconds, so with the default settings the remaining nodes take over its streams and organizations about 17 seconds after the last heartbeat, and process them in the next round of each worker.
 - **Node shutdown.** A node that receives `SIGTERM` or `SIGINT` leaves the membership first and then finishes its in-flight work. The remaining nodes take over its streams and organizations about 2 seconds later, and process them in the next round of each worker.
-- **New node.** A node starts taking work after it has been in the membership for `[cluster].peer_timeout_secs`. The other nodes hand over its share as soon as they see it, so that share waits for one timeout window instead of being processed twice.
+- **New node.** A node starts taking work after it has been in the membership for `[cluster].peer_timeout`. The other nodes hand over its share as soon as they see it, so that share waits for one timeout window instead of being processed twice.
 - **Overlap.** Nodes read the membership at slightly different moments, so two nodes can briefly process the same stream while the membership changes. Every result is published to the file catalog in one atomic step, and the node that loses discards its output. An overlap costs some I/O and never duplicates or loses data.
 
 Set a unique `[node].id` on every node. Nodes that share an id count as one member, and each of them processes the whole share of that member.
@@ -185,14 +185,14 @@ Several nodes can run the `alert` role at the same time. The nodes divide the wo
 | Scheduled log inspections | Not divided | Every alert node. A node claims a run in the database before it starts, so each run is made by one node. |
 | Cross-cluster event push and gossip, service graph recompute, APM rollup, status page maintenance, synthetic monitoring automation, slow query analysis, and incident root cause analysis | Not divided | The primary node only |
 
-The owner of an item comes from rendezvous hashing over the ids of the live alert nodes, in the same way as for compactor nodes. The primary is the owner of one fixed key. Membership changes follow the compactor rules above: the remaining nodes take over the items of a node that fails or shuts down with the same timings, and a new node takes work after it has been in the membership for `[cluster].peer_timeout_secs`. When the primary fails or shuts down, another node becomes the primary, and its jobs resume at their next round. A node that joins can take over the primary role, and the jobs pause until that node has finished its warm-up.
+The owner of an item comes from rendezvous hashing over the ids of the live alert nodes, in the same way as for compactor nodes. The primary is the owner of one fixed key. Membership changes follow the compactor rules above: the remaining nodes take over the items of a node that fails or shuts down with the same timings, and a new node takes work after it has been in the membership for `[cluster].peer_timeout`. When the primary fails or shuts down, another node becomes the primary, and its jobs resume at their next round. A node that joins can take over the primary role, and the jobs pause until that node has finished its warm-up.
 
-- **Rules.** A node evaluates the rules it owns in each round (`[alert].eval_interval_secs`). During a membership change, two nodes can briefly own the same rule. A node skips a rule that was evaluated less than half of `[alert].eval_interval_secs` ago, so a period counts once and the `for_periods` debounce is not used up early.
+- **Rules.** A node evaluates the rules it owns in each round (`[alert].eval_interval`). During a membership change, two nodes can briefly own the same rule. A node skips a rule that was evaluated less than half of `[alert].eval_interval` ago, so a period counts once and the `for_periods` debounce is not used up early.
 - **Reports, pipelines, and connectors.** A node claims an item with a lease before it runs the item, and releases the lease when the run ends. A node that crashes during a run keeps the lease for up to 10 minutes, then another node runs the item again. A run that takes longer than 10 minutes can be repeated by another node. A connector resumes from its stored cursor, so no data is lost, but the events of an interrupted window can be written twice.
 
 Keep the clocks of the nodes synchronized, because the nodes compare the timestamps that they write. Set a unique `[node].id` on every node.
 
-On `/metrics`, the `work` label of `work_ownership_owned_units` reports `rule_evaluation` and `escalation_dispatch` as the number of rules and incidents the node owned in its latest round, and `primary` as `1` on the primary node and `0` on the others. The `primary` value updates every `[cluster].heartbeat_interval_secs`. `work_overlap_skipped_total` counts the items that a node skipped because another node had already run them in the same period. The counter stays flat while the membership is stable.
+On `/metrics`, the `work` label of `work_ownership_owned_units` reports `rule_evaluation` and `escalation_dispatch` as the number of rules and incidents the node owned in its latest round, and `primary` as `1` on the primary node and `0` on the others. The `primary` value updates every `[cluster].heartbeat_interval`. `work_overlap_skipped_total` counts the items that a node skipped because another node had already run them in the same period. The counter stays flat while the membership is stable.
 
 ## Rate limiting
 
@@ -202,7 +202,7 @@ The `router` role limits requests per organization and route class with `[router
 
 - **Router.** Add replicas behind a load balancer.
 - **Querier.** Add replicas. Each query runs on one querier, so more queriers raise the number of queries that run at the same time.
-- **Intake.** Add or remove replicas without persistent volumes (a Deployment in Kubernetes). A node that receives `SIGTERM` flushes its buffers and releases its WAL, and the other intake nodes take over what is left at once. A node that is lost is taken over after `[wal].lease_secs`. When the number of nodes changes, the streams of the node that joins or leaves move to other nodes.
+- **Intake.** Add or remove replicas without persistent volumes (a Deployment in Kubernetes). A node that receives `SIGTERM` flushes its buffers and releases its WAL, and the other intake nodes take over what is left at once. A node that is lost is taken over after `[wal].lease`. When the number of nodes changes, the streams of the node that joins or leaves move to other nodes.
 - **Compactor.** Add replicas. The nodes divide the work by stream and by organization, the remaining nodes take over when one fails, and rolling updates are safe. See [Work division between compactor nodes](#work-division-between-compactor-nodes).
 - **Alert.** Add replicas. The nodes divide the work by rule, report, pipeline, and connector, one primary node runs the jobs that must run once, the remaining nodes take over when a node fails, and rolling updates are safe. See [Work division between alert nodes](#work-division-between-alert-nodes).
 - **Multi-node consensus.** None is needed: acknowledged records are in the object store, and PostgreSQL decides which node publishes the WAL of a lost one. Changing `[node].roles` requires a restart.

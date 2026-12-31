@@ -62,8 +62,8 @@ MoleSignal 是单个二进制文件。`[node].roles` 配置决定进程承担哪
 
     [cluster]
     advertise_addr = "10.0.1.21:5082"
-    heartbeat_interval_secs = 5
-    peer_timeout_secs = 15
+    heartbeat_interval = "5s"
+    peer_timeout = "15s"
     ```
   </Tab>
   <Tab title="环境变量">
@@ -89,7 +89,7 @@ MoleSignal 是单个二进制文件。`[node].roles` 配置决定进程承担哪
 
 集群中的所有节点必须使用同一个 PostgreSQL 数据库和同一个对象存储，并共用以下设置：`MS_CIPHER_KEY`、`MS_AUTH_JWT_SECRET_OVERRIDE`（需要固定签名密钥时）与 `MS_SELF_TELEMETRY_CLUSTER_TOKEN`。为每个节点设置唯一的 `[node].id`，以及对端能通过内部 gRPC 端口访问到的 `advertise_addr`。
 
-每个进程启动时从 PostgreSQL 领取一个写入者 epoch，所以节点无论是否带着原来的磁盘回来，都不会重用 epoch。进程停顿或连不上 PostgreSQL 超过 `[wal].lease_secs` 后租约过期，会被栅栏：它的刷写被拒绝，缓冲中的行被丢弃，这些行由接管它 WAL 的节点发布；该进程换一个新 epoch 后继续接收写入。
+每个进程启动时从 PostgreSQL 领取一个写入者 epoch，所以节点无论是否带着原来的磁盘回来，都不会重用 epoch。进程停顿或连不上 PostgreSQL 超过 `[wal].lease` 后租约过期，会被栅栏：它的刷写被拒绝，缓冲中的行被丢弃，这些行由接管它 WAL 的节点发布；该进程换一个新 epoch 后继续接收写入。
 
 ## 数据流向
 
@@ -117,7 +117,7 @@ SQL 或 PromQL 请求到达 router 后，router 检查授权、准入与结果�
   <img src="/images/architecture/query_zh-Hans_dark.svg" alt="查询路径：router 检查授权、准入与结果缓存，再经内部 gRPC 把查询交给一个 querier 节点。querier 从 PostgreSQL 的文件目录查找文件，从对象存储读取，并返回结果。虚线分别通向异步搜索任务、远端集群和其余 querier" className="hidden dark:block" />
 </Frame>
 
-查询读取文件目录列出的文件。在分角色集群中，intake 节点仍缓冲着的记录要等下一次刷写之后才对查询可见，时间在 `[intake].flush_interval_secs`（默认 30 秒）之内，缓冲达到大小上限时更早。
+查询读取文件目录列出的文件。在分角色集群中，intake 节点仍缓冲着的记录要等下一次刷写之后才对查询可见，时间在 `[intake].flush_interval`（默认 30 秒）之内，缓冲达到大小上限时更早。
 
 ### 异步搜索任务
 
@@ -139,7 +139,7 @@ SQL 或 PromQL 请求到达 router 后，router 检查授权、准入与结果�
 
 ## 集群成员
 
-没有 gossip 或共识组件。每个节点每隔 `[cluster].heartbeat_interval_secs`（默认 5 秒）向 PostgreSQL 写入一行心跳，包含节点 id、角色和 `advertise_addr`。最后一次心跳早于 `[cluster].peer_timeout_secs`（默认 15 秒）的对端会被忽略，静默超过五分钟的行会被清理。节点通过读取这张表并按角色过滤来发现对端，结果最多缓存 2 秒。`standalone` 节点在本进程内处理写入与查询，不做转发。
+没有 gossip 或共识组件。每个节点每隔 `[cluster].heartbeat_interval`（默认 5 秒）向 PostgreSQL 写入一行心跳，包含节点 id、角色和 `advertise_addr`。最后一次心跳早于 `[cluster].peer_timeout`（默认 15 秒）的对端会被忽略，静默超过五分钟的行会被清理。节点通过读取这张表并按角色过滤来发现对端，结果最多缓存 2 秒。`standalone` 节点在本进程内处理写入与查询，不做转发。
 
 收到 `SIGTERM` 或 `SIGINT` 的节点先删除自己的行，再处理完手上的工作，因此对端在 2 秒内就不再使用它，不必等待超时。通过 `POST /api/v1/node/drain` 排空的节点在下一次心跳时删除自己的行。
 
@@ -154,14 +154,14 @@ SQL 或 PromQL 请求到达 router 后，router 检查授权、准入与结果�
 | 文件合并、指标降采样与保留策略清理 | 数据流 | 负责该数据流的节点 |
 | 分区清单封存 | 数据流 | 负责该数据流的节点 |
 | 索引重建与目录对账 | 组织 | 负责该组织的节点 |
-| 延迟对象删除 | 删除队列条目 | 每个 compactor 节点。节点先以 `[storage.gc].lease_secs` 的租约领取条目，再删除对象。 |
+| 延迟对象删除 | 删除队列条目 | 每个 compactor 节点。节点先以 `[storage.gc].lease` 的租约领取条目，再删除对象。 |
 | 会话回放 Segment 与调查栈的过期清理 | 不划分 | 每个 compactor 节点。重复删除已过期的条目没有影响。 |
 
 负责节点由对存活 compactor 节点的 id 做 rendezvous 哈希得出。看到相同成员的节点会算出同一个结果，不需要协调者或锁表。节点加入或离开时，只有该节点名下的数据流与组织会迁移。
 
-- **节点故障。** 停止心跳的节点在 `[cluster].peer_timeout_secs` 之后退出成员列表。节点发现结果最多缓存 2 秒，因此默认配置下，其余节点在最后一次心跳之后约 17 秒接管它的数据流与组织，并在各项任务的下一轮中处理。
+- **节点故障。** 停止心跳的节点在 `[cluster].peer_timeout` 之后退出成员列表。节点发现结果最多缓存 2 秒，因此默认配置下，其余节点在最后一次心跳之后约 17 秒接管它的数据流与组织，并在各项任务的下一轮中处理。
 - **节点退出。** 收到 `SIGTERM` 或 `SIGINT` 的节点先退出成员列表，再处理完手上的工作。其余节点约 2 秒后接管它的数据流与组织，并在各项任务的下一轮中处理。
-- **新节点。** 节点在成员列表中出现满 `[cluster].peer_timeout_secs` 之后才开始承担工作。其余节点一看到它就让出它名下的部分，因此这部分工作会等待一个超时窗口，而不会被处理两次。
+- **新节点。** 节点在成员列表中出现满 `[cluster].peer_timeout` 之后才开始承担工作。其余节点一看到它就让出它名下的部分，因此这部分工作会等待一个超时窗口，而不会被处理两次。
 - **重叠。** 各节点读取成员列表的时刻略有先后，成员变化期间两个节点可能短暂处理同一个数据流。每个结果都通过一次原子操作发布到文件目录，落败的节点丢弃自己的产物。重叠只多耗一些 I/O，不会造成数据重复或丢失。
 
 为每个节点设置唯一的 `[node].id`。id 相同的节点会被算作同一个成员，各自处理该成员名下的全部工作。
@@ -185,14 +185,14 @@ SQL 或 PromQL 请求到达 router 后，router 检查授权、准入与结果�
 | 定时日志巡检 | 不划分 | 每个 alert 节点。节点开始执行前先在数据库中认领该次执行，因此每次执行只由一个节点完成。 |
 | 跨集群事件推送与 gossip、服务图重算、APM 汇总、状态页维护、拨测自动化、慢查询分析、事件根因分析 | 不划分 | 仅主节点 |
 
-条目的负责节点由对存活 alert 节点的 id 做 rendezvous 哈希得出，方式与 compactor 节点相同。主节点是一个固定 key 的负责节点。成员变化时沿用上文 compactor 的规则：节点故障或退出后，其余节点按相同的时间接管它的条目；新节点在成员列表中出现满 `[cluster].peer_timeout_secs` 之后才开始承担工作。主节点故障或退出后由另一个节点接任主节点，原来由主节点运行的任务在新主节点的下一轮中继续。新加入的节点也可能接任主节点，在它完成预热之前这些任务会暂停。
+条目的负责节点由对存活 alert 节点的 id 做 rendezvous 哈希得出，方式与 compactor 节点相同。主节点是一个固定 key 的负责节点。成员变化时沿用上文 compactor 的规则：节点故障或退出后，其余节点按相同的时间接管它的条目；新节点在成员列表中出现满 `[cluster].peer_timeout` 之后才开始承担工作。主节点故障或退出后由另一个节点接任主节点，原来由主节点运行的任务在新主节点的下一轮中继续。新加入的节点也可能接任主节点，在它完成预热之前这些任务会暂停。
 
-- **规则。** 节点在每一轮（`[alert].eval_interval_secs`）评估自己负责的规则。成员变化期间，两个节点可能短暂地同时负责同一条规则。距上一次评估不足 `[alert].eval_interval_secs` 一半的规则会被跳过，因此同一个周期只计一次数，`for_periods` 的去抖不会被提前耗尽。
+- **规则。** 节点在每一轮（`[alert].eval_interval`）评估自己负责的规则。成员变化期间，两个节点可能短暂地同时负责同一条规则。距上一次评估不足 `[alert].eval_interval` 一半的规则会被跳过，因此同一个周期只计一次数，`for_periods` 的去抖不会被提前耗尽。
 - **报告、流水线与连接器。** 节点先以租约认领条目再运行，运行结束后释放租约。运行期间崩溃的节点会让租约保留最多 10 分钟，之后由另一个节点重新运行该条目。运行超过 10 分钟的条目可能被另一个节点重复运行。连接器从保存的游标继续拉取，不会丢失数据，但被中断的那个窗口里的事件可能被写入两次。
 
 请保持各节点的时钟同步，因为节点之间会比较各自写入的时间戳。为每个节点设置唯一的 `[node].id`。
 
-`/metrics` 中，`work_ownership_owned_units` 的 `work` 标签取 `rule_evaluation` 与 `escalation_dispatch` 时，分别表示节点在最近一轮中负责的规则数与事件数；取 `primary` 时，主节点为 `1`，其余节点为 `0`，该值每隔 `[cluster].heartbeat_interval_secs` 更新一次。`work_overlap_skipped_total` 统计节点因为另一个节点已在同一周期运行过而跳过的条目数，成员稳定期间该计数保持不变。
+`/metrics` 中，`work_ownership_owned_units` 的 `work` 标签取 `rule_evaluation` 与 `escalation_dispatch` 时，分别表示节点在最近一轮中负责的规则数与事件数；取 `primary` 时，主节点为 `1`，其余节点为 `0`，该值每隔 `[cluster].heartbeat_interval` 更新一次。`work_overlap_skipped_total` 统计节点因为另一个节点已在同一周期运行过而跳过的条目数，成员稳定期间该计数保持不变。
 
 ## 速率限制
 
@@ -202,7 +202,7 @@ SQL 或 PromQL 请求到达 router 后，router 检查授权、准入与结果�
 
 - **Router。** 在负载均衡器之后增加副本。
 - **Querier。** 增加副本。每个查询在一个 querier 上运行，因此 querier 越多，能同时运行的查询越多。
-- **Intake。** 增减副本都不需要持久化卷（Kubernetes 中使用 Deployment）。收到 `SIGTERM` 的节点会刷写缓冲并释放 WAL，剩余部分立即由其他 intake 节点接管；丢失的节点在 `[wal].lease_secs` 之后被接管。节点数变化时，加入或离开的节点名下的数据流会迁移到其他节点。
+- **Intake。** 增减副本都不需要持久化卷（Kubernetes 中使用 Deployment）。收到 `SIGTERM` 的节点会刷写缓冲并释放 WAL，剩余部分立即由其他 intake 节点接管；丢失的节点在 `[wal].lease` 之后被接管。节点数变化时，加入或离开的节点名下的数据流会迁移到其他节点。
 - **Compactor。** 增加副本。节点之间按数据流与组织分工，某个节点故障后由其余节点接管，可以滚动更新，参见 [Compactor 节点之间的分工](#compactor-节点之间的分工)。
 - **Alert。** 增加副本。节点之间按规则、报告、流水线与连接器分工，由一个主节点运行只能运行一份的任务，某个节点故障后由其余节点接管，可以滚动更新，参见 [Alert 节点之间的分工](#alert-节点之间的分工)。
 - **多节点共识。** 不需要：已确认的记录在对象存储中，由 PostgreSQL 决定哪个节点发布丢失节点的 WAL。修改 `[node].roles` 需要重启。
