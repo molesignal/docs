@@ -1,6 +1,6 @@
 ---
 title: "Architecture"
-description: "Comment le binaire MoleSignal, PostgreSQL, le stockage d'objets, les rôles et les workers en arrière-plan s'articulent."
+description: "Comment le binaire MoleSignal, PostgreSQL, le stockage objet, les rôles et les workers d'arrière-plan s'articulent."
 "en_link": "/en-US/architecture"
 "zh-Hans_link": "/zh-Hans/architecture"
 "zh-Hant_link": "/zh-Hant/architecture"
@@ -11,7 +11,7 @@ description: "Comment le binaire MoleSignal, PostgreSQL, le stockage d'objets, l
 "pt-BR_link": "/pt-BR/architecture"
 ---
 
-MoleSignal est un binaire Rust unique qui embarque l'application web. Le paramètre `[node].roles` détermine les responsabilités que porte un processus. Deux services externes conservent tout l'état durable : PostgreSQL et le stockage objet.
+MoleSignal est un binaire Rust unique qui embarque l'application web. Le paramètre `[node].roles` détermine les responsabilités d'un processus. Deux services externes conservent tout l'état durable : PostgreSQL et le stockage d'objets.
 
 ## Composants
 
@@ -19,91 +19,91 @@ MoleSignal est un binaire Rust unique qui embarque l'application web. Le paramè
 |---|---|
 | API HTTP et interface web | Port `5080`. Sert l'API du produit, l'application web embarquée, `/metrics` et le point de terminaison de santé. |
 | Ingestion | Reçoit la télémétrie via HTTP et OTLP gRPC (`4317`), la valide, applique le masquage et les pipelines, puis l'écrit dans le WAL et dans un tampon en mémoire. |
-| Journal d'écriture anticipée (WAL) | Objets du stockage objet qui contiennent les enregistrements non encore vidés. Une écriture n'est acquittée qu'après le stockage de son objet WAL. |
-| Stockage objet | Fichiers de données Parquet, fichiers annexes d'index de recherche, manifestes de partition scellés, blobs de profils, exports et preuves volumineuses de l'Agent. |
+| Journal d'écriture anticipée (WAL) | Objets du stockage d'objets qui contiennent les enregistrements non encore vidés. Une écriture n'est acquittée qu'après le stockage de son objet WAL. |
+| Stockage d'objets | Fichiers de données Parquet, fichiers annexes d'index de recherche, manifestes de partition scellés, blobs de profils, exports et preuves volumineuses de l'Agent. |
 | PostgreSQL | Métadonnées : identités, organisations, flux et schémas, catalogue de fichiers, ressources du produit et état des tâches. |
 | Moteur de requêtes | Apache DataFusion sur Arrow. Exécute les requêtes SQL et compatibles PromQL, élague les fichiers grâce aux métadonnées du catalogue et aux index de recherche, et fusionne les analyses locales et fédérées. |
-| Tâches de recherche | Requêtes asynchrones durables que les nœuds querier prennent en charge depuis PostgreSQL. |
-| Compacteur | Fusionne les fichiers, applique la rétention et maintient le catalogue, les index et le nettoyage des objets. |
-| Alerte | Évalue les règles, pilote les escalades, génère les rapports planifiés et exécute les connecteurs. |
+| Tâches de recherche | Requêtes asynchrones durables que les nœuds querier réclament depuis PostgreSQL. |
+| Compactor | Fusionne les fichiers, applique la rétention et maintient le catalogue, les index et le ramasse-miettes des objets. |
+| Alert | Évalue les règles, pilote les escalades, génère les rapports planifiés et exécute les connecteurs. |
 | Exécuteur de sondes | Exécute les moniteurs synthétiques. Un nœud autonome en exécute un intégré, et des Probe Agents externes se connectent sur les ports `5084` et `5085`. |
-| Mole Agent | Analyse les problèmes via le catalogue d'outils partagé, avec les permissions de l'utilisateur connecté. |
+| Mole Agent | Investigue les problèmes via le catalogue d'outils partagé, avec les permissions de l'utilisateur connecté. |
 
 Il n'y a ni Kafka, ni Redis, ni service de consensus. Les caches résident dans la mémoire du processus et sur le disque local, et aucun nœud ne conserve de données acquittées sur son disque local.
 
 ## Rôles d'exécution
 
-Le paramètre `[node].roles` associe un ou plusieurs rôles au processus :
+Le paramètre `[node].roles` compose un ou plusieurs rôles dans le processus :
 
 | Rôle | Responsabilité principale |
 |---|---|
 | `standalone` | Toutes les API, l'interface web et tous les workers dans un seul processus. |
-| `router` | L'API HTTP complète et l'interface web, la limitation de débit, le transfert des écritures vers les nœuds intake et des requêtes vers les nœuds querier. |
+| `router` | L'API HTTP complète et l'interface web, la limitation de débit, et le transfert des écritures vers les nœuds intake et des requêtes vers les nœuds querier. |
 | `intake` | Validation, pipelines, masquage, WAL, tampons, vidage vers Parquet et reprise du WAL des nœuds intake perdus. |
-| `querier` | Exécution des requêtes transmises par d'autres nœuds et des tâches de recherche asynchrones. |
+| `querier` | Exécution des requêtes transférées par d'autres nœuds et des tâches de recherche asynchrones. |
 | `compactor` | Compactage des fichiers, rétention et maintenance du stockage. |
-| `alert` | Évaluation des règles, planifications, escalade, envoi des notifications et connecteurs. |
+| `alert` | Évaluation des règles, planifications, escalades, envoi des notifications et connecteurs. |
 
-Le même binaire et le même modèle de configuration servent tous les rôles, et changer de rôle nécessite un redémarrage. Consultez [Déploiement par rôle](/fr/deployment/role-based).
+Le même binaire et le même modèle de configuration servent tous les rôles, et un changement de rôle nécessite un redémarrage. Consultez [Déploiement par rôles](/fr/deployment/role-based).
 
 ## Chemin des données
 
 <Frame caption="Chemin des données">
-  <img src="/images/architecture/data-path_fr_light.svg" alt="Chemin d'écriture : émetteur, récepteur de protocole, authentification et IAM, schéma, masquage et pipeline, WAL et tampon Arrow, Parquet et index de recherche, puis stockage objet et ligne de catalogue dans PostgreSQL. Chemin de lecture : requête, planificateur et réécriture par organisation, élagage par catalogue et index, DataFusion ou PromQL, analyse locale ou fédérée, puis lignes, NDJSON ou tâche de recherche asynchrone" className="block dark:hidden" />
-  <img src="/images/architecture/data-path_fr_dark.svg" alt="Chemin d'écriture : émetteur, récepteur de protocole, authentification et IAM, schéma, masquage et pipeline, WAL et tampon Arrow, Parquet et index de recherche, puis stockage objet et ligne de catalogue dans PostgreSQL. Chemin de lecture : requête, planificateur et réécriture par organisation, élagage par catalogue et index, DataFusion ou PromQL, analyse locale ou fédérée, puis lignes, NDJSON ou tâche de recherche asynchrone" className="hidden dark:block" />
+  <img src="/images/architecture/data-path_fr_light.svg" alt="Chemin d'écriture : émetteur, récepteur de protocole, authentification et IAM, schéma, masquage et pipeline, WAL et tampon Arrow, Parquet et index de recherche, puis stockage d'objets et une ligne de catalogue dans PostgreSQL. Chemin de lecture : requête, planificateur et réécriture par organisation, élagage par catalogue et index, DataFusion ou PromQL, analyse locale ou fédérée, puis lignes, NDJSON ou tâche de recherche asynchrone" className="block dark:hidden" />
+  <img src="/images/architecture/data-path_fr_dark.svg" alt="Chemin d'écriture : émetteur, récepteur de protocole, authentification et IAM, schéma, masquage et pipeline, WAL et tampon Arrow, Parquet et index de recherche, puis stockage d'objets et une ligne de catalogue dans PostgreSQL. Chemin de lecture : requête, planificateur et réécriture par organisation, élagage par catalogue et index, DataFusion ou PromQL, analyse locale ou fédérée, puis lignes, NDJSON ou tâche de recherche asynchrone" className="hidden dark:block" />
 </Frame>
 
-Un vidage téléverse d'abord les fichiers, les enregistre ensuite dans le catalogue, puis supprime les objets WAL qu'il couvre. Une requête lit le catalogue pour trouver les fichiers qui recoupent sa plage de temps et son flux, de sorte que seuls ces fichiers sont récupérés dans le stockage objet.
+Un vidage téléverse d'abord les fichiers, les enregistre ensuite dans le catalogue, puis supprime les objets WAL qu'il couvre. Une requête lit le catalogue pour trouver les fichiers qui recoupent sa plage de temps et son flux, de sorte que seuls ces fichiers sont récupérés depuis le stockage d'objets.
 
 ## Durabilité et reprise
 
-Une écriture n'est acquittée qu'après la présence dans le stockage objet de l'objet WAL qui la contient. Un nœud écrit simultanément jusqu'à `[wal].concurrent_objects` objets WAL, et tous les jeux de données qu'il ingère les partagent : les écritures qui arrivent pendant l'écriture d'un objet vont ensemble dans l'objet suivant, jusqu'à `[wal].max_group_size`. Un objet est supprimé dès que tous les jeux de données qu'il contient ont été vidés.
+Une écriture n'est acquittée qu'après la présence dans le stockage d'objets de l'objet WAL qui la contient. Un nœud écrit jusqu'à `[wal].concurrent_objects` objets WAL à la fois, et tous les jeux de données qu'il ingère les partagent : les écritures qui arrivent pendant l'écriture d'un objet vont ensemble dans l'objet suivant, jusqu'à `[wal].max_group_size`. Un objet est supprimé dès que tous les jeux de données qu'il contient ont été vidés.
 
-Chaque processus enregistre un écrivain WAL dans PostgreSQL. L'écrivain possède une époque unique dans le cluster et un bail de `[wal].lease_secs`, que le processus renouvelle. Un processus cesse d'acquitter les écritures avant que son bail puisse expirer.
+Chaque processus enregistre un écrivain WAL dans PostgreSQL. L'écrivain possède une époque unique dans tout le cluster et un bail de `[wal].lease`, que le processus renouvelle. Un processus cesse d'acquitter les écritures avant que son bail puisse expirer.
 
 | Événement | Ce qui se passe |
 |---|---|
-| Un nœud plante ou perd son disque | Quand son bail expire, un autre nœud intake isole l'écrivain, lit une fois ses objets WAL, publie les enregistrements de chaque jeu de données postérieurs à son dernier vidage validé, puis supprime les objets. |
+| Un nœud plante ou perd son disque | Une fois son bail expiré, un autre nœud intake isole l'écrivain, lit une seule fois ses objets WAL, publie les enregistrements de chaque jeu de données postérieurs à son dernier vidage validé, puis supprime les objets. |
 | Un nœud se met en pause puis revient | Le catalogue refuse les vidages de l'écrivain isolé, et ses lignes en tampon sont abandonnées. Le nœud prend une nouvelle époque et continue d'accepter des écritures ; le nœud qui a pris le relais publie les enregistrements antérieurs. |
 | Un nœud se vide sur `SIGTERM` | Il cesse d'acquitter, vide ses tampons, supprime les objets WAL des données vidées et libère son écrivain, de sorte qu'un autre nœud reprend immédiatement ce qui reste. |
-| Une reprise échoue en cours de route | Le tour suivant reprend au dernier vidage validé. Un vidage porte un identifiant déterministe, donc un enregistrement n'est jamais publié deux fois. |
+| Une reprise échoue en cours de route | Le tour suivant reprend à partir du dernier vidage validé. Un vidage porte un identifiant déterministe, donc un enregistrement n'est jamais publié deux fois. |
 
-Les nœuds intake se répartissent le travail de reprise en hachant les écrivains expirés entre les nœuds intake actifs, et recherchent les écrivains expirés toutes les `[wal].takeover_interval_secs`. Les enregistrements acquittés par un nœud perdu redeviennent interrogeables une fois que la reprise les a publiés.
+Les nœuds intake se répartissent le travail de reprise en hachant les écrivains expirés sur les nœuds intake actifs, et vérifient la présence d'écrivains expirés toutes les `[wal].takeover_interval`. Les enregistrements acquittés par un nœud perdu redeviennent interrogeables une fois publiés par la reprise.
 
-## Emplacement des données
+## Où se trouvent les données
 
 | Emplacement | Contenu |
 |---|---|
 | PostgreSQL | Métadonnées et catalogue de fichiers. |
-| Stockage objet | Fichiers de données et d'index `artifacts/v1/...`, manifestes de partition scellés `manifests/v1/...`, objets WAL `wal/v1/...` des enregistrements non encore vidés (regroupés par écrivain, pas par organisation), résultats des tâches de recherche `search_jobs/v1/...` et autres blobs comme les profils et les relectures de session. Les objets sont regroupés par organisation, type de signal, jeu de données et partition temporelle. |
-| Disque local d'un nœud | Caches facultatifs sous `./data/cache`, reconstructibles. |
+| Stockage d'objets | Fichiers de données et d'index `artifacts/v1/...`, manifestes de partition scellés `manifests/v1/...`, objets WAL `wal/v1/...` des enregistrements non encore vidés (regroupés par écrivain, pas par organisation), résultats des tâches de recherche `search_jobs/v1/...`, et autres blobs comme les profils et les replays de session. Les objets sont regroupés par organisation, type de signal, jeu de données et partition temporelle. |
+| Disque local d'un nœud | Caches facultatifs sous `./data/cache`, qui peuvent être reconstruits. |
 
-Les flux et les organisations sont logiques : un flux est un jeu de données dans le stockage objet et une ligne de métadonnées dans PostgreSQL, et une organisation est un préfixe et un périmètre que le planificateur de requêtes applique.
+Les flux et les organisations sont logiques : un flux est un jeu de données dans le stockage d'objets et une ligne de métadonnées dans PostgreSQL, et une organisation est un préfixe et un périmètre que le planificateur de requêtes applique.
 
-## Workers d'arrière-plan
+## Workers en arrière-plan
 
 | Worker | S'exécute sur | Intervalle par défaut |
 |---|---|---|
-| Battement de cœur, nettoyage des nœuds obsolètes | Chaque nœud | 5 secondes, 60 secondes |
-| Sonde de santé du stockage objet | Chaque nœud | 30 secondes |
+| Heartbeat, nettoyage des nœuds obsolètes | Chaque nœud | 5 secondes, 60 secondes |
+| Sonde de santé du stockage d'objets | Chaque nœud | 30 secondes |
 | Vidage de l'ingestion | `intake` | 30 secondes ou seuil du tampon |
 | Compactage et rétention | `compactor` | 300 secondes |
 | Scellement du catalogue, construction des index, ramasse-miettes, réconciliation | `compactor` | 30 à 300 secondes |
 | Évaluation des alertes et envoi des escalades | `alert` | 30 secondes, 10 secondes |
 | Rapports planifiés | `alert` | Toutes les 60 secondes, un cycle vérifie les rapports à envoyer |
-| Tâches de recherche | Nœuds qui servent l'API | Prises en charge à la demande |
+| Tâches de recherche | Nœuds qui servent l'API | Réclamées à la demande |
 | Émission et renouvellement ACME | Nœuds qui terminent TLS | 60 secondes, 6 heures |
-| Collecte de l'autotélémétrie | Chaque nœud | 15 secondes pour les métriques |
+| Collecte de l'auto-télémétrie | Chaque nœud | 15 secondes pour les métriques |
 
-L'attribution suit le rôle sélectionné, donc les processus en double n'exécutent pas tous la même tâche. Plusieurs nœuds `compactor` se répartissent leur travail par flux et par organisation, et plusieurs nœuds `alert` se répartissent le leur par règle, rapport, pipeline et connecteur. Consultez [Déploiement par rôle](/fr/deployment/role-based#répartition-des-tâches-entre-les-nœuds-de-compaction) et [Répartition du travail entre les nœuds alert](/fr/deployment/role-based#répartition-des-tâches-entre-les-nœuds-d’alerte). Consultez [Configuration](/fr/configuration) pour chaque intervalle.
+L'attribution suit le rôle sélectionné, donc les processus en double n'exécutent pas tous la même tâche. Plusieurs nœuds `compactor` se répartissent leur travail par flux et par organisation, et plusieurs nœuds `alert` se répartissent le leur par règle, rapport, pipeline et connecteur. Consultez [Déploiement par rôles](/fr/deployment/role-based#répartition-du-travail-entre-les-nœuds-compactor) et [Répartition du travail entre les nœuds alert](/fr/deployment/role-based#répartition-du-travail-entre-les-nœuds-alert). Consultez [Configuration](/fr/configuration) pour tous les intervalles.
 
 ## Autorisation
 
-L'authentification produit un contexte IAM. L'autorisation lit les permissions stockées en base de données, les rôles, les relations entre ressources et les accès explicites inter-organisations. Les gestionnaires de ressources chargent la cible, vérifient l'appartenance à l'organisation et autorisent l'action demandée avant toute modification. Consultez [Sécurité et multi-tenance](/fr/security).
+L'authentification produit un contexte IAM. L'autorisation lit les permissions, les rôles, les relations entre ressources et les autorisations explicites entre organisations stockés en base de données. Les gestionnaires de ressources chargent la cible, vérifient l'appartenance à l'organisation et autorisent l'action demandée avant toute modification. Consultez [Sécurité et multi-tenancy](/fr/security).
 
 ## Application web
 
-L'application web est incluse dans le binaire et partage le port HTTP. L'instantané des capacités détermine les éléments de menu affichés. Un élément masqué reste protégé par la vérification des permissions du backend.
+L'application web est intégrée au binaire et partage le port HTTP. L'instantané des capacités détermine les éléments de menu affichés. Un élément masqué reste protégé par la vérification des permissions du backend.
 
 <CardGroup cols={2}>
   <Card title="Concepts clés" icon="diagram-project" href="/fr/concepts">

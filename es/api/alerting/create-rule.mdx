@@ -15,104 +15,104 @@ description: "Crea una regla de alerta programada, en tiempo real, de anomalías
 POST /api/v1/alerts/rules
 ```
 
-Crea una regla de alerta. La llamada requiere el permiso `alerts.rules.manage`.
+Crea una regla de alerta. La llamada requiere `alerts.rules.manage`.
 
 ## Cómo se evalúa una regla
 
-El rol `alert` evalúa cada regla habilitada cada `[alert].eval_interval_secs` (30 segundos de forma predeterminada), salvo las reglas `real_time`: estas comprueban la condición durante la ingesta y abren un incidente a medida que llegan los registros. Los pasos siguientes se aplican a las reglas `scheduled` y `anomaly`. Para saber cómo se evalúan los demás tipos, consulta [Reglas de pronóstico](#reglas-de-pronóstico), [Reglas de valores atípicos](#reglas-de-valores-atípicos), [Reglas compuestas](#reglas-compuestas) y [Reglas de señal periódica](#reglas-de-latido). Lo que ocurre después de comprobar la condición (coincidencias consecutivas, recuperación e incidentes) es igual para todos estos tipos de reglas.
+El rol `alert` evalúa cada regla habilitada cada `[alert].eval_interval`, 30 segundos por defecto, excepto una regla `real_time`: esa se compara en la ruta de ingesta y abre su incidente a medida que llegan los registros. Los pasos siguientes son para las reglas `scheduled` y `anomaly`; cómo juzgan las reglas `forecast`, `outlier`, `composite` y `heartbeat` está en [Reglas de pronóstico](#reglas-de-pronóstico), [Reglas de valores atípicos](#reglas-outlier), [Reglas compuestas](#reglas-compuestas) y [Reglas de heartbeat](#reglas-de-heartbeat), y lo que sigue al juicio (coincidencias consecutivas, recuperación, incidentes) es igual que aquí.
 
-1. El evaluador ejecuta `query.statement` en la ventana que va de `now - period_secs` a `now`. El motor SQL ejecuta las sentencias `sql`. El motor PromQL ejecuta las sentencias `promql` como consultas instantáneas en `now`. En cambio, para una regla de APM, el evaluador obtiene el valor de los agregados de APM de la ventana. Para una regla de RUM, lo obtiene de los datos de RUM de la ventana. Consulta [Reglas de APM](#reglas-de-apm) y [Reglas de RUM](#reglas-de-rum).
-2. El evaluador lee la primera columna de la primera fila como un número. Un resultado sin valor numérico cuenta como ausencia de datos. `trigger.no_data` define qué ocurre en ese caso. Consulta [Recuperación y ausencia de datos](#recuperación-y-datos-faltantes). Un resultado `promql` muestra primero el `value` de la muestra, por lo que la primera serie determina el resultado. Agrega la expresión en una sola serie, por ejemplo, con `sum(...)`, o divide la regla por etiquetas con `query.group_by`. Consulta [Reglas divididas por columnas](#reglas-divididas-por-columnas).
-3. El evaluador compara el número con la condición de `trigger` o con la de cada nivel de `thresholds` si ese arreglo no está vacío.
-4. El evaluador abre un incidente cuando la condición se cumple en `forPeriods` evaluaciones consecutivas. Una regla tiene como máximo un incidente activo a la vez, o uno por grupo si se divide por columnas. Si `silenceSecs` es mayor que 0, la regla no abre otro incidente hasta que transcurra esa cantidad de segundos desde la creación del incidente anterior de la regla, aunque ya se haya resuelto.
-5. Cuando se cumple la condición de recuperación, el evaluador resuelve el incidente abierto. De forma predeterminada, esto ocurre en la primera evaluación en la que deja de cumplirse la condición. Un incidente confirmado conserva ese estado hasta que alguien lo resuelve.
-6. Después de completar cada evaluación, el evaluador guarda la hora en `lastEvalAt` y el resultado en `lastState`. Si la consulta falla o supera el tiempo de espera, ambos campos quedan sin cambios.
+1. El evaluador ejecuta `query.statement` sobre la ventana desde `now - period_secs` hasta `now`. Una sentencia `sql` se ejecuta en el motor SQL. Una sentencia `promql` se ejecuta en el motor PromQL como consulta instantánea en `now`. Una regla de APM lee su cifra de los agregados de APM de la ventana, y una regla de RUM, de los datos de RUM de la ventana. Consulta [Reglas de APM](#reglas-de-apm) y [Reglas de RUM](#reglas-de-rum).
+2. El evaluador lee la primera columna de la primera fila como un número. Un resultado sin número cuenta como sin datos; `trigger.no_data` decide qué ocurre entonces, consulta [Recuperación y datos ausentes](#recuperación-y-datos-ausentes). Un resultado `promql` lista primero el `value` de la muestra, así que la primera serie decide. Agrega la expresión a una sola serie, por ejemplo con `sum(...)`, o divide la regla por etiquetas con `query.group_by`; consulta [Reglas divididas por columnas](#reglas-divididas-por-columnas).
+3. El número se compara con `trigger`, o con cada nivel de `thresholds` cuando ese arreglo no está vacío.
+4. Después de que la condición coincide en `forPeriods` evaluaciones consecutivas, se abre un incidente. Una regla tiene como máximo un incidente activo a la vez, o uno por cada grupo cuando se divide por columnas. Cuando `silenceSecs` es mayor que 0, la regla no abre ningún incidente nuevo hasta que pasen esos segundos desde que se creó el incidente anterior de la regla, incluso si el anterior ya está resuelto.
+5. Cuando se cumple la condición de recuperación, el evaluador resuelve el incidente abierto. Por defecto, es la primera evaluación en que la condición deja de coincidir. Un incidente reconocido permanece reconocido hasta que un usuario lo resuelve.
+6. Después de cada evaluación completada, el evaluador guarda la hora en `lastEvalAt` y el resultado en `lastState`. Una consulta que falla o agota el tiempo de espera deja ambos campos sin cambios.
 
-Para las reglas `scheduled` y `anomaly`, la llamada no valida el flujo ni la sentencia. Ejecuta [Probar una regla](/es/api/alerting/test-rule) antes de habilitarla. Al guardar una regla `real_time`, el sistema comprueba que cumpla los límites que se indican a continuación.
+Para las reglas `scheduled` y `anomaly`, la llamada no comprueba que el stream o la sentencia sean válidos. Ejecuta [Probar una regla](/es/api/alerting/test-rule) antes de habilitar una regla. Una regla `real_time` se comprueba con los límites siguientes al guardarla.
 
 **Cuerpo**
 
 | Campo | Tipo | Obligatorio | Notas |
 |---|---|---|---|
-| `name` | cadena | Sí | No puede estar vacío. El nombre se usa como resumen del incidente. |
-| `description` | cadena | No | Vacío de forma predeterminada. |
-| `enabled` | booleano | No | Valor predeterminado: `true`. El evaluador omite las reglas deshabilitadas. Las llamadas de prueba y de activación siguen funcionando. |
-| `kind` | cadena | No | `scheduled` (predeterminado), `real_time`, `anomaly`, `forecast`, `outlier`, `composite` o `heartbeat`. Una regla `real_time` comprueba la condición durante la ingesta. Consulta [Reglas en tiempo real](/es/alerting/rules#reglas-en-tiempo-real). |
-| `query` | objeto | Sí | La sentencia y su ventana. Consulta los detalles a continuación. |
-| `trigger` | objeto | Sí | La condición. Consulta los detalles a continuación. |
-| `thresholds` | arreglo | No | Niveles de gravedad para las reglas `scheduled` y `real_time`. Si el arreglo no está vacío, los niveles reemplazan la condición de `trigger`. Las reglas `anomaly` ignoran los niveles. Las reglas `forecast`, `outlier`, `composite` y `heartbeat` se activan con un solo nivel de gravedad y la llamada devuelve `400` si incluye niveles. |
-| `severity` | cadena | No | `info`, `warning`, `error` o `critical`. Se aplica cuando `thresholds` está vacío. |
-| `anomalyParams` | objeto | Para `anomaly` | Configuración de la línea base. Los demás tipos la ignoran. |
-| `escalationPolicyId` | cadena | No | Valor predeterminado: `default`, un alias de la política de escalamiento llamada `default` en la organización. Si se especifica un ID, debe pertenecer a una política de la organización. De lo contrario, la llamada devuelve `400`. Consulta [Crear una política de escalamiento](/es/api/alerting/create-escalation). |
-| `labels` | objeto | No | Mapa de cadenas que se copia a los incidentes. |
-| `annotations` | objeto | No | Mapa de cadenas que se copia a los incidentes. Puede incluir, por ejemplo, un enlace a un manual operativo. |
-| `guide` | objeto | No | Primeros pasos para investigar un incidente de la regla. Consulta [Guía de investigación](#guía-de-investigación). |
+| `name` | string | Sí | No debe estar vacío. El nombre se convierte en el resumen del incidente. |
+| `description` | string | No | Vacío por defecto. |
+| `enabled` | boolean | No | Por defecto `true`. El evaluador omite una regla deshabilitada. Las llamadas de prueba y de activación siguen funcionando. |
+| `kind` | string | No | `scheduled` (por defecto), `real_time`, `anomaly`, `forecast`, `outlier`, `composite` o `heartbeat`. Una regla `real_time` se compara en la ruta de ingesta. Consulta [Reglas en tiempo real](/es/alerting/rules#reglas-en-tiempo-real). |
+| `query` | object | Sí | La sentencia y su ventana. Consulta más abajo. |
+| `trigger` | object | Sí | La condición. Consulta más abajo. |
+| `thresholds` | array | No | Niveles de severidad para las reglas `scheduled` y `real_time`. Cuando no está vacío, los niveles reemplazan la condición de `trigger`. Una regla `anomaly` ignora los niveles; las reglas `forecast`, `outlier`, `composite` y `heartbeat` se activan con una sola severidad y responden `400` si se envían niveles. |
+| `severity` | string | No | `info`, `warning`, `error` o `critical`. Se aplica cuando `thresholds` está vacío. |
+| `anomalyParams` | object | Para `anomaly` | Ajustes de la línea base. Se ignora para los demás tipos. |
+| `escalationPolicyId` | string | No | Por defecto `default`, un alias de la política de escalamiento llamada `default` en la organización. Un id explícito debe pertenecer a una política de la organización, o la llamada responde `400`. Consulta [Crear una política de escalamiento](/es/api/alerting/create-escalation). |
+| `labels` | object | No | Mapa de strings copiado a los incidentes. |
+| `annotations` | object | No | Mapa de strings copiado a los incidentes, por ejemplo un enlace a un runbook. |
+| `guide` | object | No | Qué hacer primero cuando se investiga un incidente de la regla. Consulta [Guía de investigación](#guía-de-investigación). |
 
 **`query`**
 
 | Campo | Tipo | Obligatorio | Notas |
 |---|---|---|---|
-| `language` | cadena | Sí | `sql` o `promql`. El lenguaje determina qué motor evalúa la sentencia. En las sentencias `promql`, los selectores de rango como `[5m]` definen la ventana de la sentencia, ya que `periodSecs` solo define la ventana de la consulta. |
-| `statement` | cadena | Sí | No puede estar vacío, salvo en una regla de APM o RUM. El valor evaluado es el de la primera columna de la primera fila. Una regla `real_time` acepta `SELECT count(*) FROM <stream> [WHERE <condition>]`. |
-| `periodSecs` | entero | Sí | Duración de la ventana en segundos. Una regla `real_time` acepta valores de 1 a 3600 y cuenta los registros de esa ventana que cumplen la condición. |
-| `stream` | objeto | Sí, salvo en una regla de APM o RUM | `{ "name": "app", "streamType": "logs" }`. El flujo principal de la sentencia. |
-| `apm` | objeto | Para una regla de APM | El valor de APM que la regla supervisa en lugar de ejecutar una sentencia. Consulta [Reglas de APM](#reglas-de-apm). |
-| `rum` | objeto | Para una regla de RUM | El valor de RUM que la regla supervisa en lugar de ejecutar una sentencia. Consulta [Reglas de RUM](#reglas-de-rum). |
-| `groupBy` | arreglo | No | Columnas del resultado por las que se divide una regla `scheduled` u `outlier`, por ejemplo, `["host"]`. Admite hasta 8 nombres de 1 a 128 caracteres cada uno, sin duplicados. Consulta [Reglas divididas por columnas](#reglas-divididas-por-columnas). |
-| `forecast` | objeto | Para una regla `forecast` | Consulta [Reglas de pronóstico](#reglas-de-pronóstico). |
-| `outlier` | objeto | Para una regla `outlier` | Consulta [Reglas de valores atípicos](#reglas-de-valores-atípicos). |
-| `composite` | objeto | Para una regla `composite` | Consulta [Reglas compuestas](#reglas-compuestas). |
-| `heartbeat` | objeto | Para una regla `heartbeat` | Consulta [Reglas de señal periódica](#reglas-de-latido). |
-| `delaySecs` | entero | No | Cantidad de segundos que se desplaza hacia atrás la ventana de cada evaluación, de 0 a 3600. Si se omite, el valor se determina automáticamente: 0 con un solo proceso o el valor de la instancia en un clúster con roles separados (60 de forma predeterminada). Consulta [Retraso de evaluación](/es/alerting/rules#retraso-de-evaluación). |
-| `homeCluster` | cadena | No | Para una regla en tiempo real en una federación: ID del clúster que evalúa la condición al sumar los recuentos de los clústeres asignados a la organización. Puede ser el clúster actual o un clúster remoto habilitado. Si se omite, cada clúster evalúa la condición con su propio recuento. Los demás tipos descartan este campo. Consulta [Reglas en tiempo real en una federación](/es/alerting/rules#reglas-en-tiempo-real-en-una-federación). |
-| `discovery` | objeto | Para una regla de descubrimiento | La fuente de la regla es [Descubrimiento](/es/alerting/discovery): `{"kinds": [...], "subjects": [...], "environments": [...], "minSeverity": "warning"}`. Omite cualquier filtro para incluir todos los valores correspondientes. Al guardar la regla, el sistema aplica una estructura fija: división por hallazgo, gravedad por hallazgo y `statement` con el valor `discovery`. Consulta [Descubrimiento](/es/api/alerting/discovery). |
+| `language` | string | Sí | `sql` o `promql`. El lenguaje decide el motor que evalúa la sentencia. La ventana de una sentencia `promql` proviene de selectores de rango como `[5m]`, porque `periodSecs` solo define la ventana de la consulta. |
+| `statement` | string | Sí | No debe estar vacío, excepto en una regla de APM o de RUM. La primera columna de la primera fila es el valor evaluado. Una regla `real_time` acepta `SELECT count(*) FROM <stream> [WHERE <condition>]`. |
+| `periodSecs` | integer | Sí | Duración de la ventana en segundos. Una regla `real_time` acepta de 1 a 3600 y cuenta los registros coincidentes de esa ventana. |
+| `stream` | object | Sí, excepto en una regla de APM o de RUM | `{ "name": "app", "streamType": "logs" }`. El stream principal de la sentencia. |
+| `apm` | object | Para una regla de APM | La cifra de APM que vigila la regla en lugar de una sentencia. Consulta [Reglas de APM](#reglas-de-apm). |
+| `rum` | object | Para una regla de RUM | La cifra de RUM que vigila la regla en lugar de una sentencia. Consulta [Reglas de RUM](#reglas-de-rum). |
+| `groupBy` | array | No | Columnas del resultado por las que dividir una regla `scheduled` u `outlier`, por ejemplo `["host"]`. Hasta 8 nombres, de 1 a 128 caracteres cada uno, sin repeticiones. Consulta [Reglas divididas por columnas](#reglas-divididas-por-columnas). |
+| `forecast` | object | Para una regla `forecast` | Consulta [Reglas de pronóstico](#reglas-de-pronóstico). |
+| `outlier` | object | Para una regla `outlier` | Consulta [Reglas de valores atípicos](#reglas-outlier). |
+| `composite` | object | Para una regla `composite` | Consulta [Reglas compuestas](#reglas-compuestas). |
+| `heartbeat` | object | Para una regla `heartbeat` | Consulta [Reglas de heartbeat](#reglas-de-heartbeat). |
+| `delaySecs` | integer | No | Cuántos segundos se retrasa la ventana de cada ronda, de 0 a 3600; si se omite, es automático (0 en un solo proceso, el ajuste de la instancia en un clúster con roles separados, 60 por defecto). Consulta [Retraso de evaluación](/es/alerting/rules#retraso-de-evaluación). |
+| `homeCluster` | string | No | Para una regla en tiempo real en una federación: el id del clúster que decide, sumando los conteos de los clústeres a los que está asignada la organización; este clúster o un clúster remoto habilitado. Si se omite, cada clúster decide con su propio conteo. Los demás tipos lo descartan. Consulta [Reglas en tiempo real en una federación](/es/alerting/rules#reglas-en-tiempo-real-en-una-federación). |
+| `discovery` | object | Para una regla de descubrimiento | El origen de la regla es el [descubrimiento](/es/alerting/discovery): `{"kinds": [...], "subjects": [...], "environments": [...], "minSeverity": "warning"}`, y cada campo omitido toma todos los valores. Al guardar, la regla adopta su forma única (dividida por hallazgo, severidad por hallazgo, `statement` `discovery`); consulta [Descubrimiento](/es/api/alerting/discovery). |
 
-`query` solo conserva los parámetros del tipo de regla. Por ejemplo, descarta un objeto `forecast` en una regla `scheduled`. Las reglas `composite` y `heartbeat` no ejecutan consultas: no admiten `statement`, `stream`, `apm`, `rum` ni `groupBy`. La llamada devuelve `400` si incluye `apm`, `rum` o `groupBy`.
+`query` conserva solo los parámetros del tipo de la regla: un objeto `forecast` en una regla `scheduled`, por ejemplo, se descarta. Las reglas `composite` y `heartbeat` no ejecutan ninguna consulta: no aceptan `statement`, `stream`, `apm`, `rum` ni `groupBy`, y responden `400` si se envían `apm`, `rum` o `groupBy`.
 
-Si la primera fila contiene valores en las columnas `service`, `host` y `trace_id`, el evaluador los usa para agregar contexto al incidente. Estas columnas permiten agregar las etiquetas `service` y `host` y completar `affectedServices`, `hostIds` y `traceIds`.
+Las columnas llamadas `service`, `host` y `trace_id` en la primera fila enriquecen el incidente. Estas columnas añaden las etiquetas `service` y `host` y rellenan `affectedServices`, `hostIds` y `traceIds`.
 
 **`trigger`**
 
 | Campo | Tipo | Obligatorio | Notas |
 |---|---|---|---|
-| `operator` | cadena | Sí | `gt`, `gte`, `lt`, `lte`, `eq` o `neq`. Una regla `real_time` admite `gt` o `gte`. |
-| `threshold` | número | Sí | El valor con el que se compara el resultado. |
-| `forPeriods` | entero | Sí | Número de evaluaciones consecutivas en las que debe cumplirse la condición para abrir un incidente. `0` equivale a `1`. Una regla `real_time` admite `0` o `1`. |
-| `silenceSecs` | entero | Sí | Tiempo de espera en segundos. Tras abrir un incidente, la regla no abre otro hasta que transcurra este tiempo, aunque el incidente se resuelva antes. `0` desactiva el tiempo de espera. Una [activación manual](/es/api/alerting/trigger-rule) lo ignora. |
-| `recovery` | objeto | No | Condición de recuperación de un incidente abierto. Consulta [Recuperación y ausencia de datos](#recuperación-y-datos-faltantes). |
-| `noData` | objeto | No | Cómo interpretar una evaluación sin valor. Consulta [Recuperación y ausencia de datos](#recuperación-y-datos-faltantes). |
-| `priority` | cadena | No | Prioridad que reciben los incidentes al abrirse. Debe ser una de las prioridades de la organización (de `P1` a `P5` de forma predeterminada). Si se omite, los incidentes no tienen prioridad. |
-| `urgency` | cadena | No | Urgencia que reciben los incidentes al abrirse. Es la clave de uno de los [niveles de urgencia](/es/alerting/on-call#niveles-de-urgencia-y-prioridad) de la organización. Si se omite, la política de escalamiento del incidente determina la urgencia. Consulta [Urgencia](/es/alerting/on-call#urgencia). Las reglas de descubrimiento usan `low` de forma predeterminada. |
+| `operator` | string | Sí | `gt`, `gte`, `lt`, `lte`, `eq` o `neq`. Una regla `real_time` acepta `gt` o `gte`. |
+| `threshold` | number | Sí | El valor con el que comparar. |
+| `forPeriods` | integer | Sí | Evaluaciones consecutivas que deben coincidir antes de abrir un incidente. `0` se comporta como `1`. Una regla `real_time` acepta `0` o `1`. |
+| `silenceSecs` | integer | Sí | Tiempo de enfriamiento en segundos. Después de abrir un incidente, la regla no abre ningún incidente nuevo durante este tiempo, incluso si el incidente se resuelve antes. `0` desactiva el enfriamiento. Una [activación manual](/es/api/alerting/trigger-rule) lo ignora. |
+| `recovery` | object | No | Cuándo se recupera un incidente abierto. Consulta [Recuperación y datos ausentes](#recuperación-y-datos-ausentes). |
+| `noData` | object | No | Cómo se cuenta una evaluación sin valor. Consulta [Recuperación y datos ausentes](#recuperación-y-datos-ausentes). |
+| `priority` | string | No | La prioridad con la que se abren los incidentes, una de las prioridades de la organización (`P1` a `P5` por defecto); si se omite, los incidentes no tienen prioridad. |
+| `urgency` | string | No | La urgencia con la que se abren los incidentes, la clave de uno de los [niveles de urgencia](/es/alerting/on-call#niveles-de-urgencia-y-prioridad) de la organización; si se omite, decide la política de escalamiento del incidente, consulta [Urgencia](/es/alerting/on-call#urgencia). Una regla de descubrimiento usa `low` por defecto. |
 
-Las reglas `anomaly`, `outlier`, `composite` y `heartbeat` ignoran `operator` y `threshold`, pero sí usan `forPeriods`. Las reglas `forecast` usan `operator` para comparar el pronóstico con `threshold`. Una regla con `thresholds` ignora `operator`, `threshold` y `forPeriods` de `trigger`, pero el objeto sigue siendo obligatorio.
+Las reglas `anomaly`, `outlier`, `composite` y `heartbeat` ignoran `operator` y `threshold` y siguen usando `forPeriods`; una regla `forecast` compara su pronóstico con ellos. Una regla con `thresholds` ignora `operator`, `threshold` y `forPeriods` de `trigger`, pero el objeto sigue siendo obligatorio.
 
 **`thresholds`**
 
-Cada nivel tiene `severity` (`info`, `warning`, `error` o `critical`), `operator`, `threshold` y `forPeriods`. Cada nivel cuenta por separado cuántas evaluaciones consecutivas cumplen su condición. El nivel más grave que se activa determina la gravedad del incidente. Si aumenta la gravedad de un incidente abierto, el escalamiento vuelve al primer paso.
+Cada nivel tiene `severity` (`info`, `warning`, `error` o `critical`), `operator`, `threshold` y `forPeriods`. Cada nivel cuenta sus propias coincidencias consecutivas. La severidad más alta entre los niveles activados define la severidad del incidente. Cuando un incidente abierto sube a una severidad mayor, el escalamiento se reinicia en el primer paso.
 
-Si no hay niveles, el incidente toma primero la gravedad de `severity` de la regla. Si no está definida, toma la de la etiqueta `severity` y, si tampoco hay una etiqueta, usa `warning`. Para una regla `anomaly` sin ninguno de esos dos valores, una desviación de al menos 10 veces la línea base da lugar a `critical`. Si es de al menos 3 veces pero menos de 10, da lugar a `error`.
+Sin niveles, la severidad de un incidente es la `severity` de la regla, luego una etiqueta `severity` y después `warning`. Para una regla `anomaly` sin ninguna de las dos, una desviación de al menos 10 veces la línea base da `critical`, y de al menos 3 veces da `error`.
 
 **`anomalyParams`**
 
 | Campo | Tipo | Obligatorio | Notas |
 |---|---|---|---|
-| `algorithm` | cadena | Sí | `mad` o `ewma`. |
-| `lookbackDays` | entero | Sí | De 1 a 30. Número de días anteriores que se comparan a la misma hora del día. |
-| `k` | número | Sí | Multiplicador de desviación. Debe ser positivo. |
-| `alpha` | número | No | Factor de suavizado para `ewma`, mayor que 0 y menor o igual que 1. Valor predeterminado: `0.3`. |
-| `weeklySeasonality` | booleano | No | Valor predeterminado: `false`. Compara solo los datos del mismo día de la semana y requiere un valor de `lookbackDays` de al menos 7. |
+| `algorithm` | string | Sí | `mad` o `ewma`. |
+| `lookbackDays` | integer | Sí | De 1 a 30. El número de días anteriores que se comparan a la misma hora del día. |
+| `k` | number | Sí | Multiplicador de desviación. Debe ser positivo. |
+| `alpha` | number | No | Factor de suavizado para `ewma`, mayor que 0 y como máximo 1. Por defecto `0.3`. |
+| `weeklySeasonality` | boolean | No | Por defecto `false`. Compara solo el mismo día de la semana y requiere un `lookbackDays` de al menos 7. |
 
 ## Guía de investigación
 
-`guide` indica qué hacer primero al investigar un incidente de la regla. Los incidentes de la regla muestran la guía y Mole Agent la lee antes de investigar un incidente. Todos los campos son opcionales. La API devuelve las reglas sin guía sin el campo `guide`.
+`guide` indica qué hacer primero al investigar un incidente de la regla. Los incidentes de la regla la muestran, y Mole Agent la lee antes de investigar uno. Todos los campos son opcionales, y una regla sin guía se devuelve sin `guide`.
 
 | Campo | Tipo | Notas |
 |---|---|---|
-| `steps` | cadena | Markdown, con un máximo de 8000 caracteres. |
-| `queries` | arreglo | Hasta 10 consultas. Cada una incluye `name` (de 1 a 120 caracteres), `language` (`sql` o `promql`), `stream` (`{ "name": "app_logs", "streamType": "logs" }`, obligatorio para `sql`) y `statement` (de 1 a 4000 caracteres). |
-| `dashboards` | arreglo | Hasta 5 ID de dashboards. Cada ID se conserva una sola vez. |
+| `steps` | string | Markdown, máximo 8000 caracteres. |
+| `queries` | array | Máximo 10. Cada una tiene un `name` (de 1 a 120 caracteres), un `language` (`sql` o `promql`), un `stream` (`{ "name": "app_logs", "streamType": "logs" }`, obligatorio para `sql`) y un `statement` (de 1 a 4000 caracteres). |
+| `dashboards` | array | Ids de dashboards, máximo 5. Un id repetido se conserva una sola vez. |
 
-La API elimina los espacios en blanco al principio y al final del texto antes de guardarlo. Devuelve `400` si la guía supera algún límite o si una consulta `sql` no especifica `stream`. Si actualizas la regla (`PUT /api/v1/alerts/rules/{id}`) sin `guide`, la API conserva la guía actual. Para eliminarla, usa `"guide": {}`.
+El texto se recorta antes de guardarse. Una guía que supere un límite, o una consulta `sql` sin stream, responde `400`. Una actualización de la regla (`PUT /api/v1/alerts/rules/{id}`) sin `guide` conserva la guía existente, y `"guide": {}` la elimina.
 
 ```json
 {
@@ -136,167 +136,151 @@ La API elimina los espacios en blanco al principio y al final del texto antes de
 }
 ```
 
-## Recuperación y datos faltantes
+## Recuperación y datos ausentes
 
-`trigger.recovery` mantiene abierto el incidente hasta que el valor vuelve claramente al rango normal. Sin esta opción, un valor que oscila cerca del umbral activa y resuelve el incidente repetidamente.
+`trigger.recovery` mantiene abierto un incidente hasta que el valor vuelve claramente a la normalidad. Si no, un valor que oscila alrededor del umbral se dispara y se recupera una y otra vez.
 
 | Campo | Tipo | Notas |
 |---|---|---|
-| `recovery.threshold` | número | Umbral que el valor debe cruzar de vuelta hacia el rango normal para resolver un incidente abierto. Por ejemplo, `80` para una regla que se activa por encima de `90`. Debe quedar del lado normal de todos los umbrales: no puede superar un umbral que activa la regla por encima ni quedar por debajo de uno que la activa por debajo. Todos los niveles deben activarse en la misma dirección. No se admite en reglas `anomaly`, `forecast`, `outlier`, `composite` ni `heartbeat`. Sin este campo, el incidente se resuelve en cuanto el valor deja de cumplir la condición del umbral. |
-| `recovery.for_periods` | entero | Evaluaciones consecutivas en el rango normal antes de resolver el incidente. Tanto `0` como `1` equivalen a una evaluación. El máximo es 1440. |
+| `recovery.threshold` | number | La línea que un incidente abierto espera que el valor vuelva a cruzar, por ejemplo `80` para una regla que se dispara por encima de `90`. Debe estar en el lado saludable de todos los umbrales: no más alto que uno por encima del cual el valor se dispara, ni más bajo que uno por debajo del cual se dispara, y todos los niveles deben dispararse hacia el mismo lado. No aplica a las reglas `anomaly`, `forecast`, `outlier`, `composite` ni `heartbeat`. Sin este campo, el incidente se recupera cuando el valor deja de cumplir el umbral. |
+| `recovery.for_periods` | integer | Evaluaciones seguidas en el lado saludable antes de que el incidente se recupere. `0` y `1` equivalen a una. Máximo 1440. |
 
-`trigger.no_data` determina cómo se interpreta una evaluación sin valor: la consulta no devuelve ninguna fila o ningún número, o falta en el resultado un grupo de una [regla dividida por columnas](#reglas-divididas-por-columnas).
+`trigger.no_data` decide cómo cuenta una evaluación sin valor: la consulta no devolvió ninguna fila ni ningún número, o falta un grupo de una [regla dividida por columnas](#reglas-divididas-por-columnas) en el resultado.
 
-| `no_data.action` | Comportamiento de una evaluación sin valor |
+| `no_data.action` | Qué hace una evaluación sin valor |
 |---|---|
-| `resolve` | Cuenta como una evaluación que no cumple la condición de activación: un incidente abierto se resuelve conforme a la condición de recuperación. Es la opción predeterminada para las reglas `scheduled`. |
-| `keep` | No cambia nada: la evaluación no cuenta como cumplimiento de la condición de activación ni como recuperación, y `lastState` queda en `noData`. Es la opción predeterminada para las reglas `anomaly`. |
-| `alert` | Funciona como `keep`, pero abre un incidente por falta de datos tras `no_data.for_periods` evaluaciones consecutivas sin valor. El incidente se resuelve en la primera evaluación que devuelve un valor. |
-| `zero` | Usa `0` en la comparación en lugar del valor faltante. Es útil para recuentos, cuando la ausencia de una serie o una fila significa que no ocurrió nada. |
+| `resolve` | Cuenta como sin coincidencia: un incidente abierto se recupera según la condición de recuperación. Es el valor predeterminado de las reglas `scheduled`. |
+| `keep` | No cambia nada: no se cuenta ninguna coincidencia ni ninguna recuperación, y `lastState` es `noData`. Es el valor predeterminado de las reglas `anomaly`. |
+| `alert` | Igual que `keep`, y tras `no_data.for_periods` evaluaciones seguidas sin valor abre un incidente de falta de datos. El incidente se resuelve en la primera evaluación con valor. |
+| `zero` | Compara el valor ausente como `0`. Es adecuado para un recuento, donde la ausencia de series o filas significa que no ocurrió nada. |
 
-Un incidente por falta de datos tiene su propia huella digital, por lo que puede permanecer abierto junto a un incidente activado por un umbral. Lleva la etiqueta `alert.condition` = `noData` y el resumen de la regla o del grupo. Las notificaciones usan el título `NO DATA · <summary>`. La severidad se toma de `severity` en la regla o, si no se especifica, de una etiqueta `severity`. Si tampoco hay una etiqueta, se usa `warning`. `silenceSecs` también se aplica a este incidente. Si el incidente se resuelve manualmente mientras sigue faltando el valor, no se vuelve a abrir hasta que vuelvan los datos. Si corresponde a un grupo de una regla dividida, el sistema deja de hacer seguimiento de ese grupo. Las reglas `real_time` no admiten `recovery` ni `noData`. Las reglas `composite` y `heartbeat` siempre producen un resultado de evaluación y no admiten `noData`.
+Un incidente de falta de datos tiene su propia huella (fingerprint), así que puede estar abierto junto a un incidente abierto por el umbral. Lleva la etiqueta `alert.condition` = `noData` y el resumen de la regla o del grupo, y las notificaciones lo titulan `NO DATA · <resumen>`. Su severidad es la `severity` de la regla, después una etiqueta `severity` y, por último, `warning`. `silenceSecs` también se aplica a este incidente. Cuando alguien lo resuelve mientras el valor sigue ausente, no se reabre antes de que vuelvan los datos, y en ese caso un grupo de una regla dividida deja de seguirse. Una regla `real_time` no admite `recovery` ni `noData`; las reglas `composite` y `heartbeat` siempre llegan a un veredicto y no admiten `noData`.
 
 ## Reglas divididas por columnas
 
-Una regla `scheduled` con `query.group_by` evalúa por separado cada grupo del resultado. Cada grupo reúne las filas con los mismos valores en las columnas indicadas. La regla identifica esas columnas en el resultado sin distinguir entre mayúsculas y minúsculas. Si usas `groupBy` con una regla de APM o RUM, o con una regla que no sea `scheduled` ni `outlier`, la API devuelve `400`. Las reglas `outlier` deben dividirse en grupos: comparan los grupos entre sí, no con un umbral. Consulta [Reglas de valores atípicos](#reglas-de-valores-atípicos).
+Una regla `scheduled` con `query.group_by` evalúa por separado cada grupo de su resultado. Un grupo son las filas que tienen los mismos valores en esas columnas, que se asocian con las columnas del resultado sin distinguir mayúsculas de minúsculas. Una regla de APM o de RUM, o cualquier regla distinta de `scheduled` y `outlier`, responde `400` con `groupBy`. Una regla `outlier` debe dividirse: compara sus grupos entre sí en lugar de con un umbral; consulta [Reglas outlier](#reglas-outlier).
 
-1. Las sentencias `sql` se ejecutan con un límite de 101 filas. Las sentencias `promql` devuelven todas las series. Devuelve una fila por grupo y pon primero el grupo en peor estado.
-2. La primera fila de cada grupo determina su valor: se toma el de la primera columna numérica que no sea una de las columnas indicadas ni `_timestamp`, `ts`, `time` o `timestamp`.
-3. La regla compara el valor con `trigger` o `thresholds` y lleva un recuento de `forPeriods` por grupo.
-4. Cuando un grupo activa la regla, abre su propio incidente. El incidente usa los valores del grupo como etiquetas y, como resumen, el nombre de la regla seguido de dichos valores. Por ejemplo, `Errors per host · web-1`. `silenceSecs` se aplica a cada grupo por separado.
-5. Cuando un grupo cumple la condición de recuperación, la regla resuelve el incidente abierto de ese grupo. Si un grupo aparecía en un resultado anterior, pero no en el actual, no tiene valor en esta evaluación. `trigger.no_data` determina cómo tratarlo.
-6. `lastState` es `firing` si algún grupo activa la regla (`dropped` si un [pipeline de alertas](/es/pipelines/alert-events#qué-sucede-con-un-evento) descarta el incidente de un grupo en esa evaluación), `noData` si algún grupo no tiene valor y conserva su estado, `pending` si algún grupo cumple la condición de activación y `healthy` en los demás casos.
+1. Una instrucción `sql` se ejecuta con un límite de 101 filas. Una instrucción `promql` devuelve todas las series. Devuelve una fila por grupo, primero la peor.
+2. La primera fila de un grupo da su valor: la primera columna numérica que no sea una de las columnas indicadas ni `_timestamp`, `ts`, `time` o `timestamp`.
+3. El valor se compara con `trigger` o `thresholds`, y el grupo cuenta sus propios `forPeriods`.
+4. Un grupo que se dispara abre su propio incidente. El incidente recibe los valores del grupo como etiquetas, y como resumen el nombre de la regla seguido de los valores, por ejemplo `Errors per host · web-1`. `silenceSecs` se aplica a cada grupo por separado.
+5. Un grupo que cumple la condición de recuperación tiene su incidente abierto resuelto. Un grupo que estaba en un resultado anterior y no está en este no tiene valor en esta evaluación, y `trigger.no_data` decide qué ocurre con él.
+6. `lastState` es `firing` mientras algún grupo se dispara (`dropped` cuando un [pipeline de alertas](/es/pipelines/alert-events#qué-sucede-con-un-evento) descartó el incidente de un grupo en esa evaluación), `noData` mientras algún grupo no tiene valor y conserva su estado, `pending` mientras algún grupo coincide y `healthy` en cualquier otro caso.
 
-Cada ronda lee hasta 100 grupos. Si el resultado contiene más, la regla omite los grupos restantes y, durante esa ronda, mantiene abierto el incidente de cualquier grupo que no aparezca en el resultado. Si el resultado contiene filas, pero no incluye una columna con un nombre especificado en `groupBy`, la ronda falla y no cambia nada. [Probar una regla](/es/api/alerting/test-rule) informa sobre todos los grupos.
+Una ronda lee como máximo 100 grupos. Cuando el resultado tiene más, los demás no se evalúan, y en esa ronda un grupo ausente del resultado conserva su incidente. Cuando el resultado tiene filas pero ninguna columna con un nombre de `groupBy`, la ronda falla y no cambia nada. [Probar una regla](/es/api/alerting/test-rule) informa de cada grupo.
 
 ## Reglas de pronóstico
 
-Una regla `forecast` agrega a una serie el valor que devuelve la consulta en cada ronda y proyecta la serie hacia el futuro. Si el
-pronóstico cumple la condición de `trigger.operator` y `trigger.threshold` dentro del horizonte de pronóstico, la ronda cuenta como coincidencia. Si la
-regla es nueva o cambió la consulta, la ventana o el período retrospectivo, la regla consulta primero cada instante pasado una sola vez para completar
-hasta 48 puntos. La carga se detiene en el primer error y la serie continúa a partir de la siguiente ronda. La
-serie conserva hasta 168 puntos, separados por al menos una ventana de evaluación, y la regla no emite un resultado con menos de
-6 puntos.
+Una regla `forecast` añade el valor de la consulta de cada ronda a una serie y proyecta la serie hacia adelante: cuando el
+pronóstico cumple `trigger.operator` y `trigger.threshold` dentro del plazo de anticipación, la ronda coincide. Cuando la
+regla es nueva, o cambió su consulta, su ventana o su retrospectiva, primero consulta momentos pasados una vez cada uno para completar
+hasta 48 puntos; el relleno se detiene en el primer fallo y la serie continúa desde la siguiente ronda. La
+serie conserva como máximo 168 puntos, separados al menos por una ventana de evaluación, y no emite ningún juicio con menos
+de 6.
 
 | Campo | Tipo | Notas |
 |---|---|---|
-| `forecast.lookback_days` | entero | Número de días anteriores de la serie que se usan para hacer la proyección, de 1 a 30. Valor predeterminado: `7`. |
-| `forecast.lead_secs` | entero | Horizonte de pronóstico: la regla se activa si el pronóstico indica que el valor cruzará el umbral dentro de este plazo, de 900 a 604800 segundos (7 días). Valor predeterminado: `86400`. |
-| `forecast.model` | cadena | `linear`: tendencia robusta de Theil–Sen. `daily`, `weekly`: el valor del mismo momento del período anterior más la tendencia, para datos con un patrón diario o semanal. `daily` requiere un día completo de datos en la serie. `weekly` requiere un `lookbackDays` de al menos 7 y una semana completa de datos en la serie. |
+| `forecast.lookback_days` | integer | Cuántos días pasados de la serie se usan para proyectar, de 1 a 30. Valor predeterminado: `7`. |
+| `forecast.lead_secs` | integer | El plazo de anticipación: la regla se dispara cuando se pronostica que la línea se cruzará dentro de esta cantidad de segundos, de 900 a 604800 (7 días). Valor predeterminado: `86400`. |
+| `forecast.model` | string | `linear`: una tendencia robusta de Theil–Sen. `daily`, `weekly`: el valor de un período antes en el mismo momento más la tendencia, para cifras con un ritmo diario o semanal. `daily` necesita un día completo de serie; `weekly` necesita `lookbackDays` de al menos 7 y una semana completa de serie. |
 
-El incidente que abre la regla incluye las anotaciones `forecast_crossing_at` (momento en que se prevé que el valor
-cruce el umbral, en UTC), `forecast_value` (valor previsto en ese momento) y `forecast_model`. Si el último punto
-ya cruzó el umbral, el cruce se registra en ese punto. También puedes generar pronósticos para datos de APM y RUM, excepto para problemas de RUM nuevos o
-recurrentes tras una resolución.
+El incidente que abre incluye las anotaciones `forecast_crossing_at` (cuándo se pronostica que se cruzará la línea,
+en UTC), `forecast_value` (el valor pronosticado en ese momento) y `forecast_model`. Cuando el último punto
+ya cruzó la línea, el cruce se sitúa en ese punto. También se pueden pronosticar las cifras de APM y RUM, excepto los problemas nuevos y
+regresivos de RUM.
 
-## Reglas de valores atípicos
+## Reglas outlier
 
-Una regla `outlier` se divide mediante `query.group_by` y compara los valores de los grupos entre sí. Para calcular la
-desviación de un grupo, resta la mediana de los grupos a su valor y divide el resultado por un factor de escala: el mayor entre 1,4826 veces la mediana de las
-desviaciones absolutas (MAD) y el 5 % del valor absoluto de la mediana. Así, si los grupos son casi iguales, una pequeña fluctuación
-no basta para que un valor se considere atípico. Cada grupo cuya desviación queda fuera de la tolerancia abre su propio
-incidente, con la anotación `outlier_score`. Si menos de 3 grupos tienen un valor, la ronda no emite ningún
-resultado.
+Una regla `outlier` se divide por `query.group_by` y compara entre sí los valores de los grupos. La
+desviación de un grupo es su valor menos la mediana de los grupos, dividido por una escala: el mayor entre 1,4826 veces la desviación
+absoluta mediana (MAD) y el 5 % del valor absoluto de la mediana, de modo que los grupos casi iguales
+no conviertan una pequeña oscilación en un valor atípico. Cada grupo cuya desviación supera la tolerancia abre su propio
+incidente, anotado con `outlier_score`. Con menos de 3 grupos que tengan valor, la ronda no emite ningún juicio.
 
 | Campo | Tipo | Notas |
 |---|---|---|
-| `outlier.tolerance` | número | Distancia, en unidades del factor de escala, a partir de la cual un valor se considera atípico. Admite valores de 0,5 a 10. Valor predeterminado: `3`. Cuanto menor sea el valor, mayor será la sensibilidad. |
-| `outlier.direction` | cadena | `both` (predeterminado, valores altos o bajos), `above` (solo valores altos) o `below` (solo valores bajos). |
+| `outlier.tolerance` | number | A cuántas escalas de distancia se considera un valor atípico, de 0,5 a 10. Valor predeterminado: `3`. Cuanto menor, más sensible. |
+| `outlier.direction` | string | `both` (predeterminado, alto o bajo), `above` (solo alto) o `below` (solo bajo). |
 
 ## Reglas compuestas
 
-Una regla `composite` combina otras reglas: cada regla combinada es verdadera mientras tiene un incidente activo. La expresión usa ese
-valor y la ronda cumple la condición si la expresión es verdadera. La regla no ejecuta ninguna consulta.
+Una regla `composite` combina otras reglas: una regla combinada es verdadera mientras tiene un incidente activo, su valor de verdad entra en la expresión y la ronda coincide cuando la expresión es verdadera. No ejecuta ninguna consulta.
 
 | Campo | Tipo | Notas |
 |---|---|---|
-| `composite.expression` | cadena | Cada regla se representa con una sola letra mayúscula. Combina las letras con `&&` (y), `\|\|` (o), `!` (no) y paréntesis, por ejemplo `A && (B \|\| !C)`. Máximo de 200 caracteres. |
-| `composite.rules` | objeto | Letras asociadas a ID de reglas, por ejemplo `{ "A": "<rule-id>", "B": "<rule-id>" }`. Máximo de 10. Asigna una regla a cada letra de la expresión y usa todas las letras que declares. No repitas reglas ni incluyas la propia regla compuesta. |
-| `composite.merge_children` | booleano | Valor predeterminado: `false`. Si el valor es `true`, cuando la regla compuesta abre un incidente, los incidentes activos de las reglas combinadas se [fusionan](/es/api/alerting/merge-incidents) con él. En cada ronda posterior también se fusionan los nuevos incidentes, por lo que no envían notificaciones por separado. |
+| `composite.expression` | string | Letras mayúsculas sueltas representan reglas, combinadas con `&&` (y), `\|\|` (o), `!` (no) y paréntesis, por ejemplo `A && (B \|\| !C)`. Máximo 200 caracteres. |
+| `composite.rules` | object | Letras asignadas a IDs de regla, por ejemplo `{ "A": "<rule-id>", "B": "<rule-id>" }`. Máximo 10. Cada letra de la expresión necesita una regla, cada letra indicada debe usarse, y las reglas no pueden repetirse ni ser la propia regla. |
+| `composite.merge_children` | boolean | Valor predeterminado: `false`. Cuando es `true`, una vez que la regla compuesta abre un incidente, los incidentes activos de las reglas combinadas se [fusionan](/es/api/alerting/merge-incidents) en él, y los nuevos se fusionan en cada ronda posterior, de modo que no notifican a nadie por sí solos. |
 
-Una regla compuesta no puede formar parte de otra regla compuesta, así que no se pueden
-formar ciclos. Si eliminas una regla combinada, su valor pasa a ser falso. El incidente incluye la anotación
-`composite_active`, que enumera las letras con valor verdadero. No puedes
-[probar](/es/api/alerting/test-rule) una regla compuesta.
+Una regla combinada no puede ser una regla compuesta, y una regla compuesta no puede combinarse en otra, por lo que no se puede formar ningún ciclo. Una regla combinada que se elimina cuenta como falsa. El incidente incluye la anotación `composite_active`: las letras que eran verdaderas. Una regla compuesta no se puede [probar](/es/api/alerting/test-rule).
 
-## Reglas de latido
+## Reglas de heartbeat
 
-Una regla `heartbeat` espera una señal de una tarea, como una tarea de cron o un script de copia de seguridad. La ronda cumple la condición
-si no llega ninguna señal dentro del período más el margen de espera o si la última señal indica un fallo. La regla
-no ejecuta ninguna consulta y evalúa la ronda en cuanto recibe una señal.
+Una regla `heartbeat` espera a que un trabajo, como una tarea cron o un script de copia de seguridad, notifique su ejecución: la ronda coincide cuando no llegó ninguna notificación dentro del período más el margen de gracia, o cuando la última notificación informó de un fallo. No ejecuta ninguna consulta, y una notificación juzga una ronda de inmediato.
 
 | Campo | Tipo | Notas |
 |---|---|---|
-| `heartbeat.period_secs` | entero | Intervalo entre las señales de la tarea, de 60 a 604800 (7 días). |
-| `heartbeat.grace_secs` | entero | Tiempo adicional que se espera tras el período antes de dar la señal por perdida, de 0 a 86400. Valor predeterminado: `0`. |
+| `heartbeat.period_secs` | integer | Con qué frecuencia el trabajo notifica su ejecución, de 60 a 604800 (7 días). |
+| `heartbeat.grace_secs` | integer | Cuánto más se espera después del período antes de que una notificación cuente como perdida, de 0 a 86400. Valor predeterminado: `0`. |
 
-La primera vez que guardas una regla de latido, ya sea al crearla o al convertir una regla de otro tipo, la
-respuesta incluye un campo adicional, `heartbeat_address`:
+La primera vez que se guarda una regla de heartbeat (al crearla o al cambiarla desde otro tipo), la respuesta incluye un campo adicional `heartbeat_address`:
 `{ "path": "/api/v1/intake/heartbeats/<token>", "url": "<external address>/api/v1/intake/heartbeats/<token>" }`,
-donde `url` es `null` si no configuras una dirección externa. La respuesta solo incluye la dirección esa vez. Si la pierdes,
-solo puedes [restablecerla](/es/api/alerting/heartbeats). El incidente incluye las anotaciones `heartbeat_due_at`,
-`heartbeat_last_checkin_at`, `heartbeat_status` y `heartbeat_message`, que contiene el mensaje de la señal. No puedes
-[probar](/es/api/alerting/test-rule) una regla de latido. Para saber cómo enviar señales, consulta
-[Señales de latido](/es/api/alerting/heartbeats).
+con `url` en `null` cuando no hay una dirección externa configurada. La dirección se entrega solo esta vez; una dirección perdida solo se puede [restablecer](/es/api/alerting/heartbeats). El incidente incluye las anotaciones `heartbeat_due_at`, `heartbeat_last_checkin_at`, `heartbeat_status` y el mensaje de la notificación, `heartbeat_message`. Una regla de heartbeat no se puede [probar](/es/api/alerting/test-rule). Cómo notificar la ejecución se explica en
+[Notificaciones de heartbeat](/es/api/alerting/heartbeats).
 
 ## Reglas de APM
 
-Una regla con `query.apm` supervisa una métrica de un servicio de APM o de uno de sus endpoints, a partir de
-los mismos datos agregados que usan las páginas de APM. Una regla de APM debe ser `scheduled`. La llamada guarda `query.stream` como
-`null` y, si `query.statement` está vacío, lo completa con una descripción como
-`apm:p95 checkout POST /orders`. La llamada guarda `query.language` tal como lo recibe, pero este campo no tiene efecto.
+Una regla con `query.apm` vigila una cifra de un servicio de APM, o de uno de sus endpoints, leída de los mismos agregados que las páginas de APM. Una regla de APM debe ser `scheduled`. La llamada guarda `query.stream` como `null` y, cuando `query.statement` está vacío, lo rellena con una descripción como
+`apm:p95 checkout POST /orders`. `query.language` se guarda tal como se envía y no tiene efecto.
 
 | Campo | Tipo | Obligatorio | Notas |
 |---|---|---|---|
-| `service` | cadena | Sí | Nombre del servicio. Máximo de 255 bytes. |
-| `namespace` | cadena | No | Espacio de nombres del servicio. Si lo omites, incluye todos los espacios de nombres con ese nombre de servicio. |
-| `environment` | cadena | No | Si lo omites, incluye todos los entornos del servicio. |
-| `transaction` | objeto | No | Un endpoint: `{ "name": "POST /orders", "kind": "http" }`. `kind` puede ser `http`, `rpc`, `messaging`, `span` u `other`. Si omites el campo, incluye todo el servicio. |
-| `metric` | cadena | Sí | Métrica. Consulta la tabla siguiente. |
-| `sloId` | cadena | Para `slo_burn_rate` | SLO del que se obtiene la tasa de consumo. Las demás métricas no admiten `sloId`. |
-| `shortWindowSecs` | entero | No | Solo para `slo_burn_rate`. Debe ser menor que `periodSecs`. El valor es la menor de las dos tasas de consumo: la del período completo y la de sus últimos `shortWindowSecs`. Por lo tanto, ambas deben superar el umbral. |
+| `service` | string | Sí | El nombre del servicio. Máximo 255 bytes. |
+| `namespace` | string | No | El namespace del servicio. Si falta, se usan todos los namespaces con el nombre del servicio. |
+| `environment` | string | No | Si falta, se usan todos los entornos del servicio. |
+| `transaction` | object | No | Un endpoint: `{ "name": "POST /orders", "kind": "http" }`. `kind` es `http`, `rpc`, `messaging`, `span` u `other`. Si falta, se usa todo el servicio. |
+| `metric` | string | Sí | La cifra. Consulta más abajo. |
+| `sloId` | string | Para `slo_burn_rate` | El SLO cuya tasa de consumo se lee. Las demás métricas no aceptan `sloId`. |
+| `shortWindowSecs` | integer | No | Solo para `slo_burn_rate`, menor que `periodSecs`. El valor es entonces el menor de las tasas de consumo durante el período y durante sus últimos `shortWindowSecs`, así que ambas deben superar el umbral. |
 
 | `metric` | Valor |
 |---|---|
-| `errorRate` | Porcentaje de solicitudes fallidas sobre el total de solicitudes, de 0 a 100. |
+| `errorRate` | Solicitudes fallidas entre todas las solicitudes, en porcentaje de 0 a 100. |
 | `p50`, `p90`, `p95`, `p99`, `average` | Latencia en milisegundos. |
 | `throughput` | Solicitudes por segundo durante la ventana. |
-| `requestCount`, `errorCount` | Número de solicitudes o de solicitudes fallidas en la ventana. |
-| `new_error_groups` | Grupos de errores del servicio o de `transaction` que aparecen por primera vez en la ventana. |
+| `requestCount`, `errorCount` | Solicitudes o solicitudes fallidas en la ventana. |
+| `new_error_groups` | Grupos de errores del servicio, o de `transaction`, vistos por primera vez en la ventana. |
 | `apdex` | Apdex con un umbral de 500 ms, de 0 a 1. |
-| `slo_burn_rate` | Número de veces que la tasa de consumo del presupuesto de errores supera la permitida por el SLO. Un valor de `1` indica que el presupuesto se agota justo al finalizar la ventana del SLO. |
+| `slo_burn_rate` | Cuántas veces más rápido de lo que permite su objetivo el SLO consume su presupuesto de errores. `1` consume el presupuesto exactamente a lo largo de la ventana del SLO. |
 
-La ventana usa datos agregados por minuto hasta 24 horas y por hora para períodos más largos. Si no hay solicitudes
-en la ventana, `requestCount`, `errorCount`, `new_error_groups` y `throughput` devuelven `0`, y las demás métricas no tienen
-valor, por lo que no se cumple ninguna condición de umbral. El resultado incluye las columnas `value`, `service` y `trace_id`. Por eso,
-el incidente incluye la etiqueta `service`, el servicio en `affectedServices` y un ID de traza de ejemplo.
+La ventana lee agregados por minuto hasta 24 horas y agregados por hora más allá de ese límite. Sin solicitudes en la ventana, `requestCount`, `errorCount`, `new_error_groups` y `throughput` valen `0`, y las demás métricas no tienen valor, por lo que ningún umbral coincide. El resultado tiene las columnas `value`, `service` y `trace_id`, de modo que el incidente recibe la etiqueta `service`, el servicio en `affectedServices` y un ID de traza de muestra.
 
 ## Reglas de RUM
 
-Una regla con `query.rum` supervisa una métrica de una aplicación RUM y la calcula del mismo modo que las páginas de RUM. Una regla de RUM es de tipo `scheduled` o
-`anomaly`, y cada regla especifica una métrica de APM o de RUM, pero no ambas. La llamada guarda `query.stream` como `null` y, cuando
-`query.statement` está vacío, lo rellena con una descripción como `rum:lcp_p75 checkout-web /checkout`. La llamada guarda `query.language` tal como lo
-recibe, pero el campo no tiene efecto. Si la aplicación no existe, la llamada devuelve `400`.
+Una regla con `query.rum` vigila una cifra de una aplicación RUM, leída tal como la leen las páginas de RUM. Una regla de RUM es `scheduled` o
+`anomaly`, y una regla nombra una cifra de APM o una cifra de RUM, no ambas. La llamada almacena `query.stream` como `null` y, cuando
+`query.statement` está vacío, lo rellena con una descripción como `rum:lcp_p75 checkout-web /checkout`. `query.language` se almacena tal como
+se envía y no tiene ningún efecto. La aplicación debe existir; de lo contrario, la llamada responde `400`.
 
 | Campo | Tipo | Obligatorio | Notas |
 |---|---|---|---|
-| `applicationId` | cadena | Sí | La [aplicación RUM](/es/rum/applications). |
-| `environment` | cadena | No | Si lo omites, incluye todos los entornos de la aplicación. |
-| `page` | cadena | No | Una página o una pantalla de una aplicación. Si lo omites, incluye todas las páginas. No se admite para las métricas de sesiones ni de problemas. |
-| `version` | cadena | No | Una versión de la aplicación. Si lo omites, incluye todas las versiones. No se admite para las métricas de problemas. |
-| `metric` | cadena | Sí | La métrica. Consulta la lista que aparece más abajo. |
-| `minSamples` | entero | No | Número mínimo de filas que debe contener una ventana para calcular el valor de la métrica. Si lo omites, se usa el valor predeterminado de la métrica. No se admite para un recuento. |
-| `customName`, `statistic` | cadena | Para `custom_vital` y `custom_timing` | El nombre de la métrica vital o de la medición de tiempo y la estadística que se calcula: `p50`, `p75` (la opción predeterminada), `p90`, `p95`, `p99`, `avg` o `count`. |
-| `search` | objeto | Para `query` | La consulta del explorador: `type` (`sessions`, `views`, `actions`, `errors`, `resources`, `longTasks` o `logs`), `statement` tal como se escribió, los `filters` (`field`, `op`, `value`) y el `freeText` que se extraen al interpretarlo, y `measure`, con una función `fn` (`count`, `count_distinct`, `sum`, `avg`, `min`, `max` o de `p50` a `p99`) y el `field` al que se aplica. Si el tipo no tiene un campo especificado, la llamada devuelve `400`. No se admite con `page` ni con `version`. Para un recuento o una suma, tampoco se admite `minSamples`. |
+| `applicationId` | string | Sí | La [aplicación RUM](/es/rum/applications). |
+| `environment` | string | No | Todos los entornos de la aplicación si se omite. |
+| `page` | string | No | Una página, o una pantalla de una app. Todas las páginas si se omite. Se rechaza para las cifras de sesiones y de problemas. |
+| `version` | string | No | Una versión de la aplicación. Todas las versiones si se omite. Se rechaza para las cifras de problemas. |
+| `metric` | string | Sí | La cifra. Consulta más abajo. |
+| `minSamples` | integer | No | Cuántas de las filas que componen la cifra necesita una ventana para que la cifra tenga un valor. Si se omite, se usa el valor predeterminado de la cifra. Se rechaza para un recuento. |
+| `customName`, `statistic` | string | Para `custom_vital` y `custom_timing` | El nombre del vital o del timing, y qué se toma de él: `p50`, `p75` (el valor predeterminado), `p90`, `p95`, `p99`, `avg` o `count`. |
+| `search` | object | Para `query` | La consulta del explorador: `type` (`sessions`, `views`, `actions`, `errors`, `resources`, `longTasks` o `logs`), `statement` tal como se escribió, los `filters` (`field`, `op`, `value`) y el `freeText` en que se interpretó, y `measure`, un `fn` de `count`, `count_distinct`, `sum`, `avg`, `min`, `max` o de `p50` a `p99` con el `field` que toma. Un campo que el tipo no tiene responde `400`. Se rechaza con `page` y `version`, y `minSamples` con un recuento o una suma. |
 
-`metric` admite `sessionCount`, `viewCount`, `errorCount`, `errorRate`, `crash_free_sessions`, `frustration_rate`,
+`metric` es una de las siguientes: `sessionCount`, `viewCount`, `errorCount`, `errorRate`, `crash_free_sessions`, `frustration_rate`,
 `failed_request_rate`, `lcp_p75`, `inp_p75`, `cls_p75`, `ttfb_p75`, `new_issues`, `regressed_issues`, `issue_impact`,
-`custom_vital`, `custom_timing` y `query`. Consulta la descripción, la unidad y las filas que requiere cada métrica en
-[Alertas de RUM](/es/rum/alerts#las-métricas). Una regla `anomaly` admite todas las métricas excepto `new_issues` y `regressed_issues`.
-`periodSecs` admite valores de 60 segundos a 6 horas.
+`custom_vital`, `custom_timing` y `query`. Qué es cada una, su unidad y las filas que necesita se explican en
+[Alertas de RUM](/es/rum/alerts#las-métricas). Una regla `anomaly` admite todas las cifras excepto `new_issues` y `regressed_issues`.
+`periodSecs` va de 60 segundos a 6 horas.
 
-Si una ventana no contiene filas, el recuento da `0` y las demás métricas no devuelven ningún valor, por lo que no se cumple ningún umbral. El resultado contiene una sola fila con las columnas
-`value` y `application`. Cuando se abre un incidente, la regla también busca hasta tres sesiones de muestra y las guarda con
+Una ventana sin filas devuelve `0` para un recuento, y ningún valor para las demás cifras, por lo que ningún umbral coincide. El resultado tiene las columnas
+`value` y `application` en una fila. Cuando se abre un incidente, la regla también busca hasta tres sesiones de muestra y las conserva con
 el incidente. Consulta [Alertas de RUM](/es/rum/alerts#incidentes).
 
 <RequestExample>
@@ -410,8 +394,8 @@ EOF
 
 | Estado | Causa |
 |---|---|
-| `400` | `name` o `query.statement` está vacío; falta `query.stream`; la regla consulta el [flujo `_audit`](/es/settings/data-security#flujo-de-auditoría) mediante `query.stream` o en cualquier parte de `query.statement`; una regla de APM no es de tipo `scheduled` o su `query.apm` no es válido (`APM alert service is invalid`, `an SLO burn-rate alert names its SLO`); una regla de RUM es de tipo `real_time`, especifica una aplicación que no existe o tiene un `query.rum` no válido (un `page` o un `version` que la métrica no admite, un `minSamples` en un recuento o una ventana fuera del intervalo de 60 a 21 600 segundos); `escalationPolicyId` no identifica ninguna política de la organización; faltan los `anomalyParams` de una regla `anomaly` o no son válidos; o una regla `real_time` no respeta los límites anteriores. La respuesta está en JSON e incluye el código `invalid_argument` y un mensaje como `anomaly detector not yet supported: prophet`. |
-| `403` | El token no tiene el permiso `alerts.rules.manage`. |
-| `422` | Falta un campo obligatorio o un valor no es del tipo esperado, por ejemplo, un `operator` desconocido. La respuesta está en texto plano. |
+| `400` | `name` o `query.statement` está vacío, falta `query.stream`, la regla lee el [flujo `_audit`](/es/settings/data-security#flujo-de-auditoría) mediante `query.stream` o en cualquier parte de `query.statement`, una regla de APM no es `scheduled` o su `query.apm` no es válido (`APM alert service is invalid`, `an SLO burn-rate alert names its SLO`), una regla de RUM es `real_time`, nombra una aplicación que no existe o tiene un `query.rum` no válido (un `page` o un `version` que su cifra no admite, un `minSamples` en un recuento, una ventana fuera del rango de 60 a 21 600 segundos), `escalationPolicyId` no corresponde a ninguna política de la organización, faltan los `anomalyParams` de una regla `anomaly` o no son válidos, o una regla `real_time` incumple los límites anteriores. La respuesta es JSON con el código `invalid_argument` y un mensaje como `anomaly detector not yet supported: prophet`. |
+| `403` | El token no tiene `alerts.rules.manage`. |
+| `422` | Falta un campo obligatorio o un valor tiene un tipo incorrecto, por ejemplo un `operator` desconocido. La respuesta es texto sin formato. |
 
-Consulta [Alertas y respuesta a incidentes](/es/alerting) para ver los pasos en la consola.
+Consulta [Alertas y respuesta a incidentes](/es/alerting) para ver el flujo de trabajo en la consola.

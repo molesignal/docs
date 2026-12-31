@@ -18,13 +18,13 @@ description: "列出、檢視、編輯、執行、暫停與刪除管線。"
 | 檢視 | `GET /api/v1/scheduled_pipelines/{id}` | `pipelines.read` |
 | 更新 | `PUT /api/v1/scheduled_pipelines/{id}` | 修改設定需要 `pipelines.edit`，讀取 `_audit` 時還需要 `audit.read`；修改 `enabled` 需要 `pipelines.pause` |
 | 刪除 | `DELETE /api/v1/scheduled_pipelines/{id}` | `pipelines.delete` |
-| 執行記錄 | `GET /api/v1/scheduled_pipelines/{id}/runs` | `pipelines.read` |
-| 今日配額與速率限制 | `GET /api/v1/scheduled_pipelines/{id}/limits` | `pipelines.read` |
+| 執行歷程 | `GET /api/v1/scheduled_pipelines/{id}/runs` | `pipelines.read` |
+| 今日配額與限流 | `GET /api/v1/scheduled_pipelines/{id}/limits` | `pipelines.read` |
 | 回填 | `POST /api/v1/scheduled_pipelines/{id}/backfill` | `pipelines.run`，讀取 `_audit` 時還需要 `audit.read` |
 
 ## 列出
 
-清單會傳回每條管線、最近一次執行的狀態，以及 24 小時摘要：
+列表會回傳每條管線，以及最近一次執行的狀態和 24 小時彙總：
 
 <ResponseExample>
 ```json 200
@@ -36,7 +36,7 @@ description: "列出、檢視、編輯、執行、暫停與刪除管線。"
     "targetStream": "app",
     "functionSteps": { "mode": "scheduled", "signalType": "logs", "sources": ["app_raw", "nginx_raw"], "steps": [ ... ] },
     "cron": "every:5m",
-    "lookbackSecs": 300,
+    "lookback": 300000000,
     "enabled": true,
     "lastRunAt": 1790000000000000,
     "readUntil": { "appRaw": 1789999940000000, "nginxRaw": 1789999940000000 },
@@ -59,15 +59,15 @@ description: "列出、檢視、編輯、執行、暫停與刪除管線。"
 ```
 </ResponseExample>
 
-每個項目都包含[檢視](#檢視)傳回的欄位、最近一次執行的 `lastRunState`、`lastRunStartedAt`、`lastRunFinishedAt`、`lastRunScannedRows`（讀入的事件數）與 `lastRunError`，以及過去 24 小時的執行次數。
+每一項包含[查看](#查看)回傳的欄位、最近一次執行的 `lastRunState`、`lastRunStartedAt`、`lastRunFinishedAt`、`lastRunScannedRows`（它讀入的事件數）與 `lastRunError`，以及過去 24 小時的執行次數。
 
-## 檢視
+## 查看
 
 ```http
 GET /api/v1/scheduled_pipelines/{id}
 ```
 
-傳回管線、各來源的讀取位置，以及已排程的重試：
+回傳管線，以及每個來源的讀取位點和已排定的重試：
 
 <ResponseExample>
 ```json 200
@@ -78,7 +78,7 @@ GET /api/v1/scheduled_pipelines/{id}
   "targetStream": "app",
   "functionSteps": { "mode": "scheduled", "signalType": "logs", "sources": ["app_raw", "nginx_raw"], "steps": [ ... ] },
   "cron": "every:5m",
-  "lookbackSecs": 300,
+  "lookback": 300000000,
   "enabled": true,
   "lastRunAt": 1790000000000000,
   "readUntil": { "appRaw": 1789999940000000, "nginxRaw": 1789999640000000 },
@@ -99,33 +99,33 @@ GET /api/v1/scheduled_pipelines/{id}
 
 | 欄位 | 說明 |
 |---|---|
-| `readUntil` | 各來源的讀取位置，單位為微秒。管線已處理該來源在這個時間之前的所有事件。清單不會列出尚未讀取的來源。 |
-| `retry` | 已排程的失敗時段重試中，時間最早的一次。若無重試，則為 `null`。`source` 是來源，`attempt` 是這次重試的嘗試序號，`nextAt` 是重試時間，`error` 是上一次嘗試失敗的原因。 |
-| `alertRecord` | 警示管線最近一次處理事件的 UTC 日期及當天的計數：`day`（`YYYY-MM-DD`）、`processed`、`dropped`、`failed`，以及當天最近一次捨棄與失敗的記錄 `last_dropped`、`last_failed`。兩筆記錄各包含 `atTime`、`rule`（警示規則、警示來源或合成監控檢查）和 `reason`。缺少的計數為 0。其他管線和尚未處理過事件的警示管線會傳回 `null`，請參閱[當天的計數](/zh-Hant/pipelines/alert-events#當天的計數)。 |
-| `auditReaderId` | 管線讀取 `_audit` 時所用權限的使用者 ID，也就是最後儲存管線的使用者。若管線不讀取 `_audit`，則為 `null`。請參閱[稽核資料流](/zh-Hant/settings/data-security#稽核資料流)。 |
-| `auditReader` | 該使用者的 `id`、`displayName` 和 `email`。具備 `pipelines.read` 權限即可檢視。若使用者已不存在或讀取失敗，則為 `null`，此時僅提供 `auditReaderId`。 |
+| `readUntil` | 每個來源的讀取位點，單位為微秒。該來源在這個時間之前的事件都已處理。尚未讀取過的來源不會出現在這裡。 |
+| `retry` | 最早一次已排定的失敗視窗重試，沒有時為 `null`。`source` 是來源，`attempt` 是這次重試將是第幾次嘗試，`nextAt` 是重試的時間，`error` 是上一次嘗試失敗的原因。 |
+| `alertRecord` | 警示管線最近一個處理過事件的 UTC 日的計數：`day`（`YYYY-MM-DD`）、`processed`、`dropped`、`failed`，以及當天最近一次捨棄和出錯 `last_dropped`、`last_failed`，各帶 `atTime`、`rule`（警示規則、警示來源或撥測檢查）和 `reason`。缺少的計數為 0。其他管線和尚未處理過事件的警示管線為 `null`，請參閱[當天的計數](/zh-Hant/pipelines/alert-events#當天的計數)。 |
+| `auditReaderId` | 管線讀取 `_audit` 時使用誰的權限，即最後儲存它的人；不讀取 `_audit` 的管線為 `null`，請參閱[稽核資料流](/zh-Hant/settings/data-security#稽核資料流)。 |
+| `auditReader` | 這個人的 `id`、`displayName` 和 `email`，具備 `pipelines.read` 就能看到。使用者已不存在或讀取失敗時為 `null`，這時只有 `auditReaderId`。 |
 
-請參閱[排程與讀取位置](/zh-Hant/pipelines#排程與讀取位置)和[重試與無法投遞的事件](/zh-Hant/pipelines#重試與死信)。
+請參閱[排程與讀取位點](/zh-Hant/pipelines#排程與讀取位點)和[重試與死信](/zh-Hant/pipelines#重試與死信)。
 
 ## 更新與刪除
 
-`PUT` 的請求本文與[建立管線](/zh-Hant/api/intake/create-pipeline)相同，會取代整份設定。只修改 `enabled` 需要 `pipelines.pause`，其他 `PUT` 請求（包括未變更任何內容的請求）需要 `pipelines.edit`。將 `enabled` 從 `false` 改為 `true` 會重設讀取位置，並從 `lookbackSecs` 指定的回溯時間重新讀取各來源。`DELETE` 會傳回 `{"deleted": true}`。
+`PUT` 的請求本文與[建立管線](/zh-Hant/api/intake/create-pipeline)相同，並會取代整個設定。只修改 `enabled` 需要 `pipelines.pause`，其他 `PUT`（包括什麼都沒改的）需要 `pipelines.edit`。把 `enabled` 從 `false` 改為 `true` 會重設讀取位點，每個來源重新往回讀取 `lookback`。`DELETE` 會回傳 `{"deleted": true}`。
 
-如果管線讀取 `_audit`，`PUT` 也會決定管線使用哪個帳號的權限讀取。請參閱[稽核資料流](/zh-Hant/settings/data-security#稽核資料流)。
+對讀取 `_audit` 的管線，`PUT` 還會決定管線使用誰的權限讀取，請參閱[稽核資料流](/zh-Hant/settings/data-security#稽核資料流)。
 
-| `PUT` | 還需要 | 管線使用哪個帳號的權限讀取 `_audit` |
+| `PUT` | 還需要 | 管線使用誰的權限讀取 `_audit` |
 |---|---|---|
-| 變更設定 | `audit.read`，且權杖不能屬於服務帳號 | 此後使用呼叫端的權限。 |
-| 未變更任何內容 | 無 | 如果呼叫端具備 `audit.read` 且權杖不屬於服務帳號，此後使用呼叫端的權限。否則維持不變，也不會傳回錯誤。 |
-| 只變更 `enabled` | 無 | 維持不變。 |
+| 改了設定 | `audit.read`，且 Token 不能屬於服務帳號 | 此後使用呼叫者的權限。 |
+| 什麼都沒改 | 無 | 呼叫者持有 `audit.read` 且 Token 不屬於服務帳號時，此後使用呼叫者的權限；否則不變，也不會報錯。 |
+| 只改 `enabled` | 無 | 不變。 |
 
-## 執行記錄
+## 執行歷史
 
 ```http
 GET /api/v1/scheduled_pipelines/{id}/runs?limit=50&beforeTime=<cursor>
 ```
 
-依時間由新到舊傳回排程管線的執行記錄。即時管線和警示管線不會產生執行記錄。
+依時間倒序回傳排程管線的執行記錄。即時管線和告警管線不會產生執行記錄。
 
 <ResponseExample>
 ```json 200
@@ -151,24 +151,24 @@ GET /api/v1/scheduled_pipelines/{id}/runs?limit=50&beforeTime=<cursor>
 | 欄位 | 說明 |
 |---|---|
 | `state` | `running`、`succeeded`、`failed` 或 `cancelled`。 |
-| `startedAt`、`finishedAt` | 執行的開始與結束時間。執行期間，`finishedAt` 為 `null`。 |
+| `startedAt`、`finishedAt` | 執行的開始與結束時間。執行進行中時，`finishedAt` 為 `null`。 |
 | `scannedRows` | 這次執行從各來源讀入的事件數。 |
-| `writtenRows` | 所有目標都已接收的事件數。 |
-| `droppedRows` | 步驟以 `abort` 捨棄或在去除重複項目時移除的事件數。 |
-| `failedRows` | 步驟處理失敗、轉送至來源，或至少有一個目標未接收的事件數。 |
-| `attempt` | 第一次嘗試為 `1`。如果這次執行是在重試失敗的時段，則大於 `1`。 |
-| `error` | 執行失敗的原因：失敗的時段及已排程的重試，或在沒有無法投遞事件資料流的情況下，某個目標資料流未接收任何事件。 |
-| `warning` | 不會導致執行失敗的問題，例如處理失敗的事件、遭拒收或投遞失敗的事件，或達到重試上限後略過的時段。 |
+| `writtenRows` | 每個目標都收下的事件數。 |
+| `droppedRows` | 被步驟以 `abort` 丟棄或被去重移除的事件數。 |
+| `failedRows` | 步驟處理失敗、被路由到來源，或某個目標沒有收下的事件數。 |
+| `attempt` | 第一次嘗試為 `1`。執行重試失敗的時間窗口時，數值會更大。 |
+| `error` | 執行失敗的原因：失敗的時間窗口及已排定的重試，或在沒有無法投遞資料流（dead-letter stream）時，某個目標資料流一筆事件都沒有收下。 |
+| `warning` | 沒有導致執行失敗的問題，例如處理失敗的事件、被拒收或投遞不成功的事件，或重試次數用盡後被略過的時間窗口。 |
 
-`scannedRows` 等於 `writtenRows`、`droppedRows` 與 `failedRows` 的總和。
+`scannedRows` 等於 `writtenRows`、`droppedRows` 與 `failedRows` 之和。
 
-## 今日配額與速率限制
+## 今日配額與限流
 
 ```http
 GET /api/v1/scheduled_pipelines/{id}/limits
 ```
 
-傳回即時管線的[配額與速率限制步驟](/zh-Hant/pipelines#計數與速率限制)今天（自 UTC 00:00 起）的放行量和超限量，包含所有節點的合計。各節點每 5 秒累加一次。今天沒有計數的步驟不會出現在結果中。
+回傳即時管線的[配額與限流步驟](/zh-Hant/pipelines#計數與速率限制)今天（自 UTC 0 點起）放行了多少、超出了多少，為所有節點的合計。各節點每 5 秒累加一次。今天沒有計數的步驟不會有資料列。
 
 <ResponseExample>
 ```json 200
@@ -199,9 +199,9 @@ GET /api/v1/scheduled_pipelines/{id}/limits
 | 欄位 | 說明 |
 |---|---|
 | `step` | 步驟名稱。 |
-| `bucket` | 不分桶的配額與速率限制會將此欄留空。對於分桶的配額，此欄為 JSON 清單，依欄位順序列出各分桶欄位的值。若事件缺少欄位，則填入 `null`；超過 1000 個桶上限的其餘桶以 `*` 表示。 |
-| `admittedEvents`、`admittedBytes` | 未超過上限而放行的數量。 |
-| `overEvents`、`overBytes` | 超過上限的數量。步驟會依設定捨棄、繼續放行或轉送至其他資料流。 |
+| `bucket` | 未分桶的配額和限流為空。分桶的配額是各分桶欄位的值組成的 JSON 清單，依欄位順序排列，事件沒有的寫 `null`；超出 1000 個桶上限的其餘桶為 `*`。 |
+| `admittedEvents`、`admittedBytes` | 在上限以內放行的量。 |
+| `overEvents`、`overBytes` | 超出上限的量：依步驟的設定被捨棄、繼續放行或轉到其他資料流。 |
 
 ## 回填
 
@@ -211,8 +211,8 @@ POST /api/v1/scheduled_pipelines/{id}/backfill
 
 | 欄位 | 類型 | 說明 |
 |---|---|---|
-| `startTime` | integer | 時段的開始時間，單位為微秒。 |
-| `endTime` | integer | 時段的結束時間，必須大於 `startTime`，且時段不得超過 31 天。 |
+| `startTime` | integer | 時間範圍的開始時間，單位為微秒。 |
+| `endTime` | integer | 時間範圍的結束時間，必須大於 `startTime`，且時間範圍不能超過 31 天。 |
 
 <RequestExample>
 ```bash cURL
@@ -242,6 +242,6 @@ curl -X POST http://localhost:5080/api/v1/scheduled_pipelines/$PIPELINE_ID/backf
 ```
 </ResponseExample>
 
-回填會為每個來源各提交一項搜尋工作。每項工作會讀取對應來源在指定時段內的事件、套用各個步驟，並依照排程執行的方式寫入和投遞事件，以及儲存無法投遞的事件。管線的讀取位置不變。使用各項工作的 `monitor` 路徑追蹤進度，請參閱[查詢](/zh-Hant/query#時間範圍與非同步工作)。
+回填會為每個來源各提交一個搜尋任務。每個任務在時間範圍內讀取其來源、套用各步驟，並像排程執行一樣寫入、投遞及儲存無法投遞的訊息（死信）。管線的讀取位點維持不變。使用每個任務的 `monitor` 路徑追蹤該任務，請參閱[查詢](/zh-Hant/query#時間範圍與非同步工作)。
 
-即時管線和警示管線會傳回 `400`（`realtime and alert pipelines do not support backfill`）。若管線讀取 `_audit`，而權杖缺少 `audit.read` 或屬於服務帳號，則會傳回 `403`。工作開始執行時，系統會再次檢查提交者的權限。若提交者已不具備 `audit.read`，工作就會失敗。
+即時管線和告警管線會回傳 `400`（`realtime and alert pipelines do not support backfill`）。讀取 `_audit` 的管線在 Token 缺少 `audit.read` 或屬於服務帳號時回傳 `403`。任務實際執行時會再核對一次提交者，提交者已不再持有 `audit.read` 時任務會失敗。

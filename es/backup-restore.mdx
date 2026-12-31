@@ -1,6 +1,6 @@
 ---
-title: "Copias de seguridad y restauración"
-description: "Qué respaldar, cómo mantener la coherencia entre PostgreSQL y el almacenamiento de objetos y cómo restaurar un despliegue de MoleSignal."
+title: "Copia de seguridad y restauración"
+description: "Qué respaldar, cómo mantener la coherencia entre PostgreSQL y el almacenamiento de objetos, y cómo restaurar un despliegue de MoleSignal."
 "en_link": "/en-US/backup-restore"
 "zh-Hans_link": "/zh-Hans/backup-restore"
 "zh-Hant_link": "/zh-Hant/backup-restore"
@@ -11,53 +11,53 @@ description: "Qué respaldar, cómo mantener la coherencia entre PostgreSQL y el
 "pt-BR_link": "/pt-BR/backup-restore"
 ---
 
-MoleSignal guarda el estado en PostgreSQL, en el almacenamiento de objetos y en la configuración y los secretos. Los nodos solo guardan cachés en sus discos. Haz una copia de seguridad de cada elemento y ensaya una restauración antes de depender de las copias.
+MoleSignal guarda el estado en PostgreSQL, en el almacenamiento de objetos y en la configuración y los secretos. Los nodos guardan solo cachés en sus discos. Haz una copia de seguridad de cada uno y ensaya una restauración antes de confiar en las copias.
 
-## Qué incluir en las copias de seguridad
+## Qué respaldar
 
 | Estado | Contenido | Copia de seguridad |
 |---|---|---|
-| PostgreSQL | Usuarios, organizaciones, tokens, flujos, paneles, reglas de alerta y el catálogo de archivos que vincula los flujos con los objetos | Obligatoria |
-| Almacenamiento de objetos | Archivos de datos Parquet, índices de búsqueda, blobs de perfiles y objetos del registro de escritura anticipada (WAL) correspondientes a registros aún no transferidos al almacenamiento de objetos (`wal/v1/`) | Obligatoria |
-| `MS_CIPHER_KEY` | Clave raíz de los secretos en PostgreSQL | Obligatoria. Guárdala por separado de la copia de seguridad de la base de datos. |
-| Configuración | `config.toml`, las variables de entorno y `MS_AUTH_JWT_SECRET_OVERRIDE` si está en uso | Obligatoria |
-| Directorio de ACME (`[http.tls].key_storage_dir`) | Clave de la cuenta de ACME y claves de dominio | Opcional. Puedes volver a emitir los certificados. |
-| Directorio de caché (`[cache.object].root`) | Copia local de rangos de objetos remotos | No hagas una copia de seguridad. |
+| PostgreSQL | Usuarios, organizaciones, tokens, streams, dashboards, reglas de alerta y el catálogo de archivos que asocia los streams con los objetos | Obligatoria |
+| Almacenamiento de objetos | Archivos de datos Parquet, índices de búsqueda, blobs de perfiles y los objetos del registro de escritura anticipada (WAL) de los registros que aún no se han vaciado (`wal/v1/`) | Obligatoria |
+| `MS_CIPHER_KEY` | La clave raíz de los secretos en PostgreSQL | Obligatoria. Guárdala aparte de la copia de seguridad de la base de datos. |
+| Configuración | `config.toml`, las variables de entorno y `MS_AUTH_JWT_SECRET_OVERRIDE` cuando se usa | Obligatoria |
+| Directorio ACME (`[http.tls].key_storage_dir`) | Clave de la cuenta ACME y claves de dominio | Opcional. Los certificados se pueden emitir de nuevo. |
+| Directorio de caché (`[cache.object].root`) | Copia local de rangos de objetos remotos | No la respaldes. |
 
 ## Mantén la coherencia entre la base de datos y los objetos
 
-El catálogo de archivos de PostgreSQL hace referencia a los objetos del bucket. Al transferir los datos, MoleSignal primero carga el objeto y luego lo registra en el catálogo. Durante la compactación y la retención, MoleSignal elimina primero la referencia del catálogo. Después, el recolector de basura elimina el objeto una vez transcurrido `[storage.gc].grace_period_secs` (3600 segundos de forma predeterminada).
+El catálogo de archivos en PostgreSQL hace referencia a objetos del bucket. Un vaciado (flush) primero sube el objeto y después lo registra en el catálogo. La compactación y la retención eliminan primero una referencia del catálogo, y el recolector de basura borra el objeto más tarde, después de `[storage.gc].grace_period` (por defecto, 1 hora).
 
 Sigue este orden para obtener una copia de seguridad coherente:
 
-1. Haz una copia de seguridad de PostgreSQL.
-2. Copia el bucket inmediatamente después. Termina antes de que venza el período de gracia.
+1. Haz la copia de seguridad de PostgreSQL.
+2. Copia el bucket justo después y termina dentro del periodo de gracia.
 
-Si la copia termina dentro del período de gracia, contiene todos los objetos a los que hace referencia la copia de seguridad de la base de datos. Si tarda más, aumenta `grace_period_secs` antes de hacer la copia de seguridad o activa el control de versiones del bucket y restaura las versiones de los objetos que estaban vigentes en el momento de la copia de seguridad de la base de datos.
+Una copia que termina dentro del periodo de gracia contiene todos los objetos a los que hace referencia la copia de la base de datos. Si la copia tarda más, aumenta `grace_period` antes de la copia de seguridad, o activa el control de versiones del bucket y restaura los objetos según el momento de la copia de la base de datos.
 
-## Haz una copia de seguridad de PostgreSQL
+## Respalda PostgreSQL
 
-Usa las funciones de copia de seguridad del servicio de PostgreSQL, como las instantáneas programadas con recuperación a un momento determinado. Si administras la base de datos, usa un volcado lógico para las implementaciones pequeñas:
+Usa las funciones de copia de seguridad del servicio de PostgreSQL, como las instantáneas programadas con recuperación a un punto en el tiempo. En una base de datos autogestionada, un volcado lógico sirve para despliegues pequeños:
 
 ```bash
 pg_dump --format=custom --file=molesignal.dump "postgres://molesignal@db.internal:5432/molesignal"
 ```
 
-## Haz una copia de seguridad del almacenamiento de objetos
+## Respalda el almacenamiento de objetos
 
-Usa la replicación de buckets o el control de versiones del proveedor. También puedes programar una copia a un segundo bucket:
+Usa la replicación o el control de versiones del bucket que ofrece el proveedor. También sirve una copia programada a un segundo bucket:
 
 ```bash
 aws s3 sync s3://molesignal s3://molesignal-backup
 ```
 
-Para un servicio compatible con S3, como RustFS, agrega `--endpoint-url`. Usa credenciales sin permiso para eliminar objetos del bucket de respaldo.
+Para un servicio compatible con S3, como RustFS, añade `--endpoint-url`. Haz la copia con credenciales que no puedan borrar objetos del bucket de respaldo.
 
-## Restaura los datos
+## Restauración
 
 <Steps>
   <Step title="Detén todos los nodos">
-    Detén todos los procesos de MoleSignal para impedir escrituras mientras reemplazas los datos.
+    Detén todos los procesos de MoleSignal para que nada escriba mientras se reemplazan los datos.
   </Step>
   <Step title="Restaura PostgreSQL">
     Restaura la copia de seguridad en una base de datos vacía:
@@ -67,28 +67,28 @@ Para un servicio compatible con S3, como RustFS, agrega `--endpoint-url`. Usa cr
     ```
   </Step>
   <Step title="Restaura los objetos">
-    Copia el respaldo al bucket que usan los nodos. Restaura el bucket al estado que tenía en el momento de la copia de seguridad de la base de datos o en un momento posterior.
+    Copia la copia de seguridad en el bucket que usan los nodos. Restaura el bucket al momento de la copia de la base de datos o a uno posterior.
 
-    El reconciliador pone en cola como huérfanos los objetos a los que el catálogo restaurado no hace referencia. El recolector de basura los elimina una vez transcurrido `[storage.reconciler].orphan_grace_secs` (24 horas de forma predeterminada). Si aún puedes necesitar objetos más recientes, cópialos primero a otra ubicación.
+    El conciliador pone en cola como huérfanos los objetos a los que el catálogo restaurado no hace referencia, y el recolector de basura los borra después de `[storage.reconciler].orphan_grace` (por defecto, 24 horas). Copia primero a otro lugar los objetos más recientes si aún pueden hacer falta.
   </Step>
   <Step title="Restaura los secretos y la configuración">
-    Proporciona la configuración y la misma `MS_CIPHER_KEY` que usaba la implementación respaldada. Un nodo con una clave distinta no puede descifrar los secretos almacenados y no arranca. Muestra un error como `open Probe CA key`.
+    Proporciona la configuración y la misma `MS_CIPHER_KEY` que usaba el despliegue respaldado. Un nodo con una clave distinta no puede descifrar los secretos almacenados y no arranca, con un error como `open Probe CA key`.
   </Step>
-  <Step title="Deja que la ingesta se haga cargo del WAL">
-    Al restaurar el bucket también recuperas los objetos del WAL. Una vez que los nodos están en funcionamiento, un nodo de ingesta publica el WAL de cada proceso de escritura que figura en la base de datos restaurada, cuando vence su concesión. El nodo de ingesta no publica los objetos del WAL de los procesos de escritura que se registraron después de la copia de seguridad de la base de datos.
+  <Step title="Deja que la ingesta asuma el WAL">
+    Los objetos WAL vuelven con el bucket. Cuando los nodos están en marcha, un nodo de ingesta publica el WAL de cada escritor que figura en la base de datos restaurada, después de que expire el arrendamiento (lease) de ese escritor. Los objetos WAL de escritores registrados después de la copia de la base de datos no se publican.
   </Step>
   <Step title="Inicia y verifica">
-    Inicia los nodos y espera a que `GET /api/v1/healthz` devuelva `200`. Inicia sesión, abre un flujo y ejecuta una consulta sobre el intervalo restaurado.
+    Inicia los nodos y espera a que `GET /api/v1/healthz` devuelva `200`. Inicia sesión, abre un stream y ejecuta una consulta sobre el rango restaurado.
 
     Busca en `/metrics` la métrica `storage_reconciler_issues_total` con `reason="missing"`. Esas entradas indican que el catálogo hace referencia a objetos que no están en el bucket.
   </Step>
 </Steps>
 
-## Escenarios de falla
+## Escenarios de fallo
 
 | Pérdida | Efecto | Recuperación |
 |---|---|---|
-| Disco local de un nodo | No se pierde ningún dato cuya recepción se haya confirmado. Los nodos reconstruyen las cachés. | Reemplaza el nodo. Otro nodo de ingesta publica su WAL una vez transcurrido `[wal].lease_secs`. Consulta [Durabilidad y toma de control](/es/architecture#durabilidad-y-asunción). |
-| PostgreSQL | Pierdes todos los metadatos y no puedes acceder a los objetos. | Restaura la copia de seguridad más reciente. No puedes recuperar los datos escritos después de esa copia porque sus objetos no tienen una entrada en el catálogo. |
-| Bucket | Las consultas sobre el intervalo perdido fallan. | Restaura el bucket. Las entradas del catálogo sin objetos aparecen como `missing` en `/metrics`. |
-| `MS_CIPHER_KEY` | Los nodos no pueden descifrar los secretos almacenados y no arrancan. | Restaura la clave desde el gestor de secretos. Sin la clave, no puedes recuperar las columnas cifradas. |
+| Disco local de un nodo | No se pierde nada confirmado. Las cachés se reconstruyen. | Reemplaza el nodo. Otro nodo de ingesta publica su WAL después de `[wal].lease`. Consulta [Durabilidad y asunción](/es/architecture#durabilidad-y-toma-de-control). |
+| PostgreSQL | Se pierden todos los metadatos y los objetos quedan inaccesibles. | Restaura la última copia de seguridad. Los datos escritos después de esa copia no se pueden recuperar, porque sus objetos no tienen entrada en el catálogo. |
+| Bucket | Las consultas sobre el rango perdido fallan. | Restaura el bucket. Las entradas del catálogo sin objetos aparecen como `missing` en `/metrics`. |
+| `MS_CIPHER_KEY` | Los secretos almacenados no se pueden descifrar y los nodos no arrancan. | Restaura la clave desde el gestor de secretos. Sin ella, las columnas cifradas no se pueden recuperar. |
